@@ -245,3 +245,46 @@ AfterAll {
   Remove-Item -Path 'Function:\Send-WinGetManifest' -Force -ErrorAction Ignore
   Remove-Variable -Name SubmissionTestCalls, SubmissionTestSkipInstallerAnalysis, SubmissionTestShouldFail -Scope Global -ErrorAction Ignore
 }
+
+Describe 'PackageTask targeted version resubmission' -Tag Unit {
+  BeforeAll {
+    function New-TargetedCheckTask {
+      param ([string]$Name, [string]$LastVersion, [string]$CurrentVersion, [string]$TargetVersion)
+
+      $TaskPath = Join-Path $TestDrive $Name
+      $null = New-Item -Path $TaskPath -ItemType Directory -Force
+      Set-Content -LiteralPath (Join-Path $TaskPath 'Script.ps1') -Value ''
+      [ordered]@{
+        Version   = $LastVersion
+        Installer = @([ordered]@{ InstallerUrl = 'https://example.test/setup.exe' })
+        Locale    = @()
+      } | ConvertTo-Yaml | Set-Content -LiteralPath (Join-Path $TaskPath 'State.yaml')
+
+      $Task = [PackageTask]::new([ordered]@{ Name = $Name; Path = $TaskPath; Config = [ordered]@{} })
+      $Task.CurrentState.Version = $CurrentVersion
+      $Task.CurrentState.Installer += [ordered]@{ InstallerUrl = 'https://example.test/setup.exe' }
+      $Global:DumplingsPreference = [ordered]@{ TargetVersion = $TargetVersion }
+      return $Task
+    }
+  }
+
+  AfterEach { $Global:DumplingsPreference = [ordered]@{ EnableSubmit = $true } }
+
+  It 'resubmits the version a run targets even when it is already tracked' {
+    $Task = New-TargetedCheckTask -Name 'Tracked' -LastVersion '2.0.0' -CurrentVersion '2.0.0' -TargetVersion '2.0.0'
+    $Status = $Task.Check()
+
+    $Status | Should -Match 'Changed'
+    $Status | Should -Match 'Updated'
+  }
+
+  It 'resubmits a targeted version the tracked state is ahead of' {
+    $Task = New-TargetedCheckTask -Name 'Ahead' -LastVersion '3.0.0' -CurrentVersion '2.0.0' -TargetVersion '2.0.0'
+    $Task.Check() | Should -Match 'Updated'
+  }
+
+  It 'leaves a task that ignores the targeted version alone' {
+    $Task = New-TargetedCheckTask -Name 'Ignored' -LastVersion '2.0.0' -CurrentVersion '2.0.0' -TargetVersion '9.9.9'
+    $Task.Check() | Should -BeNullOrEmpty
+  }
+}

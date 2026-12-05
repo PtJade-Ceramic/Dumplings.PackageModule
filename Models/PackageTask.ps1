@@ -235,6 +235,19 @@ class PackageTask : DumplingsTaskBase {
       $this.Status.AddRange([string[]]@('Changed', 'Updated'))
     }
 
+    # A run that targets a version the task delivered resubmits it. The version comparison above
+    # cannot detect that run, because the targeted version is the one the state already tracks or an
+    # older one, so the status a submission needs is added here instead of in every task. A task that
+    # targets a version states it as the current version, which keeps a run that ignores the
+    # preference from resubmitting the version it tracks.
+    if ($Global:DumplingsPreference) {
+      $TargetVersion = [string]$Global:DumplingsPreference['TargetVersion']
+      if ($TargetVersion -and [string]$this.CurrentState.Version -ceq $TargetVersion -and $this.Status -notcontains 'Changed' -and $this.Status -notcontains 'Updated') {
+        $this.Log("A run that targets ${TargetVersion} resubmits it", 'Info')
+        $this.Status.AddRange([string[]]@('Changed', 'Updated'))
+      }
+    }
+
     return ($this.Status -join '|')
   }
 
