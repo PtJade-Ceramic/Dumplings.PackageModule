@@ -379,3 +379,30 @@ Describe 'Get-PEVersionTranslation' {
     } finally { $Stream.Dispose() }
   }
 }
+
+Describe 'Get-PEVersionLanguage' {
+  It 'names the first language the version resource states as a culture' {
+    $ExecutablePath = (Get-Process -Id $PID).Path
+    $Translations = @(Get-PEVersionTranslation -Path $ExecutablePath | Where-Object -FilterScript { $_.LanguageId -gt 0 })
+    $Language = Get-PEVersionLanguage -Path $ExecutablePath
+
+    if ($Translations.Count -eq 0) {
+      # An image that states only a neutral language names no locale.
+      $Language | Should -BeNullOrEmpty
+      return
+    }
+    $Language | Should -BeExactly ([Globalization.CultureInfo]::GetCultureInfo([int]$Translations[0].LanguageId).Name)
+    $Language | Should -Match '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$'
+  }
+
+  It 'reads the language through a caller-owned stream without moving it' {
+    $Stream = [IO.File]::OpenRead((Get-Process -Id $PID).Path)
+    $Stream.Position = 9
+    try {
+      $Language = Get-PEVersionLanguage -Stream $Stream -Layout (Get-PELayout -Stream $Stream)
+
+      $Stream.Position | Should -Be 9
+      if ($Language) { $Language | Should -BeOfType ([string]) }
+    } finally { $Stream.Dispose() }
+  }
+}

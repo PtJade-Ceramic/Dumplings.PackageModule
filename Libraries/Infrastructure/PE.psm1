@@ -516,6 +516,34 @@ function Get-PEVersionTranslation {
   }
 }
 
+function Get-PEVersionLanguage {
+  <#
+  .SYNOPSIS
+    Read the language a PE version resource states, as a culture name
+  .DESCRIPTION
+    A version resource can state a neutral language, which names no locale, and it can state several languages. The first stated language that names a locale answers what language the binary is written in, which is the language a package falls back to.
+  .PARAMETER Path
+    Path to the PE image. The function opens and closes the file itself.
+  .PARAMETER Stream
+    Caller-owned, readable, seekable PE stream.
+  .PARAMETER Layout
+    Optional PE layout already parsed from Stream. Supplying it avoids parsing the PE headers again.
+  .OUTPUTS
+    The BCP-47 name of the first stated language, or nothing when the image states no language that names a locale.
+  #>
+  [OutputType([string])]
+  param (
+    [Parameter(Position = 0, ValueFromPipeline, Mandatory, ParameterSetName = 'Path')][string]$Path,
+    [Parameter(Mandatory, ParameterSetName = 'Stream')][IO.Stream]$Stream,
+    [Parameter(ParameterSetName = 'Stream')][psobject]$Layout
+  )
+  process {
+    $Translation = @(Get-PEVersionTranslation @PSBoundParameters | Where-Object -FilterScript { $_.LanguageId -gt 0 }) | Select-Object -First 1
+    if (-not $Translation) { return }
+    return [Globalization.CultureInfo]::GetCultureInfo([int]$Translation.LanguageId).Name
+  }
+}
+
 function Get-PEImportInternal {
   <#
   .SYNOPSIS
@@ -590,4 +618,4 @@ function Get-PEManagedTargetFramework {
   }
 }
 
-Export-ModuleMember -Function Read-PEFileBytes, Read-PEUInt16, Read-PEUInt32, Read-PEUInt64, Convert-PEVirtualAddressToFileOffset, Get-PEMachineName, Get-PESubsystemName, Get-PELayout, Get-PESubsystemInfo, Get-PERequestedExecutionLevel, Get-PEOverlayOffset, Get-PEResourceInfo, Get-PEManagedResourceInfo, Read-PEResourceData, Get-PEVersionStringTable, Get-PEVersionTranslation, Export-PEResourceData, Get-PEDataDirectory, Get-PEImportedDll, Get-PEDelayImportedDll, Get-PEClrHeader, Get-PEManagedTargetFramework
+Export-ModuleMember -Function Read-PEFileBytes, Read-PEUInt16, Read-PEUInt32, Read-PEUInt64, Convert-PEVirtualAddressToFileOffset, Get-PEMachineName, Get-PESubsystemName, Get-PELayout, Get-PESubsystemInfo, Get-PERequestedExecutionLevel, Get-PEOverlayOffset, Get-PEResourceInfo, Get-PEManagedResourceInfo, Read-PEResourceData, Get-PEVersionStringTable, Get-PEVersionTranslation, Get-PEVersionLanguage, Export-PEResourceData, Get-PEDataDirectory, Get-PEImportedDll, Get-PEDelayImportedDll, Get-PEClrHeader, Get-PEManagedTargetFramework
