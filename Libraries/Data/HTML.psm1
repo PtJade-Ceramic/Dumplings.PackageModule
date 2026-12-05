@@ -524,6 +524,78 @@ function Get-HtmlMenuLink {
   }
 }
 
+function Get-HtmlPageTagline {
+  <#
+  .SYNOPSIS
+    Read the tagline and the product summary a page states.
+  .DESCRIPTION
+    A marketing page states its product summary in the description metadata, and it presents the sentence that summary closes with as its headline. The headline is set as a heading, which drops the punctuation of the same sentence to space the characters, so the wording is taken from the metadata and the heading only proves that the page presents it as the tagline. A build that states its headline as two explicit halves instead, a short tagline and the sentence under it, reports both halves.
+
+    The heading can be stated as JSON in a script block, as a component in the page's own script, or as markup, so all three forms are read.
+  .PARAMETER Content
+    The page text.
+  .PARAMETER HeroLabel
+    Optional label of a component that states the headline as two halves, such as FeishuHomeH1Title.
+  .OUTPUTS
+    Tagline, Summary, and the two halves Subtitle and Body when the page states a headline component.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Position = 0, ValueFromPipeline, Mandatory)][AllowEmptyString()][string]$Content,
+    [AllowEmptyString()][string]$HeroLabel
+  )
+
+  process {
+    # Attribute order is not fixed, so the metadata is matched by name first and read per attribute.
+    $Summary = ''
+    foreach ($Meta in [regex]::Matches($Content, '<meta\b[^>]*>')) {
+      if ($Meta.Value -notmatch '(?:name|property)\s*=\s*"(?:description|og:description)"') { continue }
+      $Value = [regex]::Match($Meta.Value, 'content\s*=\s*"(?<C>[^"]*)"').Groups['C'].Value
+      if (-not [string]::IsNullOrWhiteSpace($Value)) { $Summary = [regex]::Unescape($Value); break }
+    }
+
+    $Result = [ordered]@{
+      Tagline  = $null
+      Summary  = $Summary ? $Summary : $null
+      Subtitle = $null
+      Body     = $null
+    }
+
+    if (-not [string]::IsNullOrEmpty($HeroLabel)) {
+      $Hero = [regex]::Match($Content, '"tag"\s*:\s*"' + [regex]::Escape($HeroLabel) + '".*?"property"\s*:\s*(?<P>\{[^{}]*\})', 'Singleline')
+      if ($Hero.Success) {
+        $Halves = [regex]::Match($Hero.Groups['P'].Value, '"first"\s*:\s*"(?<F>[^"]*)"\s*,\s*"second"\s*:\s*"(?<S>[^"]*)"')
+        if ($Halves.Success) {
+          $Result.Tagline = [regex]::Unescape($Halves.Groups['F'].Value).Trim()
+          $Result.Subtitle = [regex]::Unescape($Halves.Groups['S'].Value).Trim()
+          $Result.Body = $Result.Subtitle
+          return [pscustomobject]$Result
+        }
+      }
+    }
+
+    if ($Summary) {
+      # The headline is the sentence the summary closes with.
+      $Closing = @($Summary -split '[。！？!?]' | Where-Object -FilterScript { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1
+      if ($Closing) {
+        $Closing = $Closing.Trim()
+        $Key = $Closing -replace '[\s，,。.、；;：:！!？?"“”''‘’（）()\[\]《》\-—]', ''
+        $Headings = @(
+          [regex]::Matches($Content, '"type"\s*:\s*"h1"\s*,\s*"content"\s*:\s*"(?<C>[^"]+)"') | ForEach-Object { $_.Groups['C'].Value }
+          [regex]::Matches($Content, 'content\s*:\s*"(?<C>[^"]+)"\s*,\s*tag\s*:\s*"h1"') | ForEach-Object { $_.Groups['C'].Value }
+          [regex]::Matches($Content, '<h1\b[^>]*>(?<C>[^<]+)</h1>') | ForEach-Object { $_.Groups['C'].Value }
+        )
+        foreach ($Heading in $Headings) {
+          $HeadingKey = ([regex]::Unescape($Heading)) -replace '[\s，,。.、；;：:！!？?"“”''‘’（）()\[\]《》\-—]', ''
+          if ($HeadingKey -ceq $Key) { $Result.Tagline = $Closing; break }
+        }
+      }
+    }
+
+    return [pscustomobject]$Result
+  }
+}
+
 function Get-TextContent {
   <#
   .SYNOPSIS
@@ -701,4 +773,4 @@ function Convert-MarkdownToHtml {
   }
 }
 
-Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-TextContent, Convert-MarkdownToHtml
+Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-HtmlPageTagline, Get-TextContent, Convert-MarkdownToHtml
