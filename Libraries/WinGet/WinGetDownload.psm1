@@ -1073,6 +1073,40 @@ function Format-WinGetDownloadFailure {
   )
 }
 
+function Get-WinGetInstallerFile {
+  <#
+  .SYNOPSIS
+    Download the installer of a task entry once and verify it against the recorded hash
+  .DESCRIPTION
+    A task reads the artifact itself to learn what only the file states, such as the language of its version resource or the statement its UI carries, so the download happens before the submission downloads the same file for analysis. The path is kept in the task's InstallerFiles map, which the submission reuses, and a published hash is verified so that the metadata read belongs to the release the manifest references. A version that is not published yet declares no hash.
+  .PARAMETER Task
+    Task whose InstallerFiles map caches the download for the submission.
+  .PARAMETER InstallerEntry
+    Installer entry whose InstallerUrl and InstallerSha256 describe the artifact.
+  .OUTPUTS
+    Path to the downloaded installer.
+  #>
+  [OutputType([string])]
+  param (
+    [Parameter(Mandatory, Position = 0)]$Task,
+    [Parameter(Mandatory, Position = 1)][System.Collections.IDictionary]$InstallerEntry
+  )
+
+  $Url = [string]$InstallerEntry['InstallerUrl']
+  if ([string]::IsNullOrWhiteSpace($Url)) { throw 'The installer entry states no InstallerUrl' }
+  if (-not $Task.InstallerFiles[$Url]) {
+    # The artifact is hundreds of megabytes, so it is read through the package's own downloader
+    # instead of a plain web request, which caps one operation at the configured timeout.
+    $Task.InstallerFiles[$Url] = (Invoke-WinGetInstallerDownload -Uri $Url -DestinationPath (New-TempFile)).DestinationPath
+  }
+  $Path = $Task.InstallerFiles[$Url]
+  $Sha256 = [string]$InstallerEntry['InstallerSha256']
+  if ($Sha256 -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Sha256) {
+    throw "The installer downloaded from ${Url} does not match the SHA256 ${Sha256}"
+  }
+  return $Path
+}
+
 function Invoke-WinGetInstallerDownload {
   <#
   .SYNOPSIS
@@ -1405,4 +1439,4 @@ function Test-WinGetInstallerDownload {
   }
 }
 
-Export-ModuleMember -Function Get-WinGetDownloadUserAgent, Get-WinGetWinINetRedirectedUrl, Get-WinGetDeliveryOptimizationRedirectedUrl, Get-WinGetWinINetResponseHeader, Get-WinGetDeliveryOptimizationResponseHeader, ConvertFrom-WinGetDownloadResponseHeader, Invoke-WinGetWinINetDownload, Invoke-WinGetDeliveryOptimizationDownload, Invoke-WinGetInstallerDownload, Test-WinGetInstallerDownload
+Export-ModuleMember -Function Get-WinGetDownloadUserAgent, Get-WinGetWinINetRedirectedUrl, Get-WinGetDeliveryOptimizationRedirectedUrl, Get-WinGetWinINetResponseHeader, Get-WinGetDeliveryOptimizationResponseHeader, ConvertFrom-WinGetDownloadResponseHeader, Invoke-WinGetWinINetDownload, Invoke-WinGetDeliveryOptimizationDownload, Invoke-WinGetInstallerDownload, Get-WinGetInstallerFile, Test-WinGetInstallerDownload

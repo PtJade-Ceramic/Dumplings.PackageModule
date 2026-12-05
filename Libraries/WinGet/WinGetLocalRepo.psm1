@@ -340,4 +340,123 @@ function Remove-WinGetLocalManifests {
   }
 }
 
+function New-WinGetReferenceCheckout {
+  <#
+  .SYNOPSIS
+    Stage a published manifest set as the reference of a submission
+  .DESCRIPTION
+    The submission reads the documents of the published version it writes over from the repository LocalRepoPath points at, so a run that targets a version other than the newest published one stages that version's documents byte for byte and points the preference at the copy. The documents keep the identity they were published with, because the submission reads that version from this copy and then writes the version of this run on top of it.
+
+    A build the publisher no longer serves has no documents of its own. ReleaseLineFallback describes such a build with the newest published version of the same release line, because the installer type, the switches, the scope, and the file associations of the line are what the build itself states.
+  .PARAMETER PackageIdentifier
+    Identifier of the package to stage.
+  .PARAMETER PackageVersion
+    Version this run writes. Its published documents are the reference when it is published.
+  .PARAMETER ReleaseLineFallback
+    Describe a version that is not published with the newest published version of its release line instead of failing.
+  .PARAMETER RepoOwner
+    Owner of the upstream repository.
+  .PARAMETER RepoName
+    Name of the upstream repository.
+  .PARAMETER RepoBranch
+    Branch of the upstream repository.
+  .PARAMETER RootPath
+    Path to the manifests root inside the upstream repository.
+  .OUTPUTS
+    Root, VersionPath, ManifestRoot, ReferenceVersion, Backfilled, Manifests, Model, PreviousLocalRepoPath, and Closed. Close the checkout with Close-WinGetReferenceCheckout.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Mandatory, Position = 0)][string]$PackageIdentifier,
+    [Parameter(Mandatory, Position = 1)][string]$PackageVersion,
+    [switch]$ReleaseLineFallback,
+    [string]$RepoOwner = 'microsoft',
+    [string]$RepoName = 'winget-pkgs',
+    [string]$RepoBranch = 'master',
+    [string]$RootPath = 'manifests'
+  )
+
+  $GitHubArguments = @{
+    PackageIdentifier = $PackageIdentifier
+    RepoOwner         = $RepoOwner
+    RepoName          = $RepoName
+    RepoBranch        = $RepoBranch
+    RootPath          = $RootPath
+  }
+  $ReferenceVersion = $PackageVersion
+  $PublishedVersions = @(Get-WinGetGitHubPackageVersion @GitHubArguments)
+  if ($PublishedVersions -cnotcontains $PackageVersion) {
+    if (-not $ReleaseLineFallback) {
+      throw "Version ${PackageVersion} is not published, so there is no published document to rewrite"
+    }
+    $ReleaseLine = ([version]$PackageVersion).Major
+    $ReferenceVersion = @($PublishedVersions | Where-Object -FilterScript { ([version]$_).Major -eq $ReleaseLine }) | Select-Object -Last 1
+    if (-not $ReferenceVersion) {
+      throw "Version ${PackageVersion} is not published and version ${ReleaseLine}.x publishes no version to describe it"
+    }
+  }
+
+  $Manifests = @(Read-WinGetGitHubManifests @GitHubArguments -PackageVersion $ReferenceVersion)
+  if ($Manifests.Count -ne 1) {
+    throw "The published manifests of version ${ReferenceVersion} could not be read"
+  }
+  $Manifests = $Manifests[0]
+
+  $Root = Join-Path $Env:TEMP "winget-reference-${PackageIdentifier}-$([guid]::NewGuid().ToString('N'))"
+  $ManifestRoot = Join-Path $Root 'manifests'
+  $VersionPath = Get-WinGetLocalPackagePath -PackageIdentifier $PackageIdentifier -PackageVersion $ReferenceVersion -RootPath $ManifestRoot
+  $null = New-Item -Path $VersionPath -ItemType Directory -Force
+  $Manifests['Version'] | Set-Content -Path (Get-WinGetLocalPackagePath -PackageIdentifier $PackageIdentifier -PackageVersion $ReferenceVersion -ManifestType 'version' -RootPath $ManifestRoot) -NoNewline
+  if ($Manifests['Installer']) {
+    $Manifests['Installer'] | Set-Content -Path (Get-WinGetLocalPackagePath -PackageIdentifier $PackageIdentifier -PackageVersion $ReferenceVersion -ManifestType 'installer' -RootPath $ManifestRoot) -NoNewline
+  }
+  $Manifests['Locale'].GetEnumerator() | ForEach-Object -Process {
+    $_.Value | Set-Content -Path (Get-WinGetLocalPackagePath -PackageIdentifier $PackageIdentifier -PackageVersion $ReferenceVersion -ManifestType 'locale' -Locale $_.Key -RootPath $ManifestRoot) -NoNewline
+  }
+
+  $PreviousLocalRepoPath = $null
+  $HadLocalRepoPath = $false
+  if ($Global:DumplingsPreference) {
+    $HadLocalRepoPath = $Global:DumplingsPreference.Contains('LocalRepoPath')
+    if ($HadLocalRepoPath) { $PreviousLocalRepoPath = $Global:DumplingsPreference['LocalRepoPath'] }
+    $Global:DumplingsPreference['LocalRepoPath'] = $Root
+  }
+
+  return [pscustomobject][ordered]@{
+    PackageIdentifier     = $PackageIdentifier
+    PackageVersion        = $PackageVersion
+    ReferenceVersion      = $ReferenceVersion
+    Backfilled            = $ReferenceVersion -cne $PackageVersion
+    Root                  = $Root
+    ManifestRoot          = $ManifestRoot
+    VersionPath           = $VersionPath
+    Manifests             = $Manifests
+    Model                 = $Manifests | ConvertFrom-WinGetManifestYaml
+    PreviousLocalRepoPath = $PreviousLocalRepoPath
+    HadLocalRepoPath      = $HadLocalRepoPath
+    Closed                = $false
+  }
+}
+
+function Close-WinGetReferenceCheckout {
+  <#
+  .SYNOPSIS
+    Release a staged reference checkout
+  .DESCRIPTION
+    The staged repository is an input of one run only. Leaving it in place would point the next task of the worker at a repository that publishes nothing but this package, so the preference is restored to what it held before the checkout and the staged copy is removed. Closing twice is harmless.
+  .PARAMETER Checkout
+    Checkout returned by New-WinGetReferenceCheckout.
+  #>
+  param (
+    [Parameter(Mandatory, Position = 0, ValueFromPipeline)][psobject]$Checkout
+  )
+
+  process {
+    if ($Checkout.Closed) { return }
+    $Checkout.Closed = $true
+    if ($Global:DumplingsPreference) { if ($Checkout.HadLocalRepoPath) { $Global:DumplingsPreference['LocalRepoPath'] = $Checkout.PreviousLocalRepoPath } else { $null = $Global:DumplingsPreference.Remove('LocalRepoPath') } }
+    if ($Checkout.Root -and (Test-Path -LiteralPath $Checkout.Root)) { Remove-Item -LiteralPath $Checkout.Root -Recurse -Force -ErrorAction Ignore }
+  }
+}
+
 Export-ModuleMember -Function '*' -Variable 'DumplingsWinGetLocalRepoDefaultRootPath'
