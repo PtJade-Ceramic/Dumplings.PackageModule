@@ -465,6 +465,57 @@ function Get-PEDataDirectory {
   if ($Layout.DataDirectories) { $Layout.DataDirectories[$Name] }
 }
 
+function Get-PEVersionTranslation {
+  <#
+  .SYNOPSIS
+    Read the languages a PE version resource states
+  .DESCRIPTION
+    The StringFileInfo block of a version resource holds one string table per language, and the key
+    of a table pairs the language identifier with the code page as eight hexadecimal digits. The
+    identifiers are the evidence of the language a binary states for itself, which is what a
+    package falls back to.
+  .PARAMETER Path
+    Path to the PE image. The function opens and closes the file itself.
+  .PARAMETER Stream
+    Caller-owned, readable, seekable PE stream. Its position is restored by the shared PE resource
+    reader.
+  .PARAMETER Layout
+    Optional PE layout already parsed from Stream. Supplying it avoids parsing the PE headers again.
+  .OUTPUTS
+    An object per language with LanguageId and CodePage.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Position = 0, ValueFromPipeline, Mandatory, ParameterSetName = 'Path')][string]$Path,
+    [Parameter(Mandatory, ParameterSetName = 'Stream')][IO.Stream]$Stream,
+    [Parameter(ParameterSetName = 'Stream')][psobject]$Layout
+  )
+  process {
+    $Translations = [Collections.Generic.List[object]]::new()
+    $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    @($(if ($PSCmdlet.ParameterSetName -eq 'Stream') { Get-PEResourceInfo -Stream $Stream -Layout $Layout } else { Get-PEResourceInfo -Path $Path }) | Where-Object TypeId -EQ 16) | ForEach-Object {
+      $Bytes = Read-PEResourceData -Resource $_ -MaximumBytes 16777216
+      $Pending = [Collections.Generic.Queue[object]]::new()
+      $Pending.Enqueue((Read-PEVersionResourceBlock -Bytes $Bytes -Offset 0 -Limit $Bytes.Length))
+      while ($Pending.Count) {
+        $Block = $Pending.Dequeue()
+        if ($Block.Key -ceq 'StringFileInfo') {
+          $Block.Children | ForEach-Object {
+            if ($_.Key -notmatch '^(?<LanguageId>[0-9A-Fa-f]{4})(?<CodePage>[0-9A-Fa-f]{4})$') { continue }
+            $Translation = [pscustomobject]@{
+              LanguageId = [Convert]::ToUInt16($Matches['LanguageId'], 16)
+              CodePage   = [Convert]::ToUInt16($Matches['CodePage'], 16)
+            }
+            if ($Seen.Add(('{0:X4}{1:X4}' -f $Translation.LanguageId, $Translation.CodePage))) { $Translations.Add($Translation) }
+          }
+        }
+        $Block.Children | ForEach-Object { $Pending.Enqueue($_) }
+      }
+    }
+    return $Translations.ToArray()
+  }
+}
+
 function Get-PEImportInternal {
   <#
   .SYNOPSIS
@@ -539,4 +590,4 @@ function Get-PEManagedTargetFramework {
   }
 }
 
-Export-ModuleMember -Function Read-PEFileBytes, Read-PEUInt16, Read-PEUInt32, Read-PEUInt64, Convert-PEVirtualAddressToFileOffset, Get-PEMachineName, Get-PESubsystemName, Get-PELayout, Get-PESubsystemInfo, Get-PERequestedExecutionLevel, Get-PEOverlayOffset, Get-PEResourceInfo, Get-PEManagedResourceInfo, Read-PEResourceData, Get-PEVersionStringTable, Export-PEResourceData, Get-PEDataDirectory, Get-PEImportedDll, Get-PEDelayImportedDll, Get-PEClrHeader, Get-PEManagedTargetFramework
+Export-ModuleMember -Function Read-PEFileBytes, Read-PEUInt16, Read-PEUInt32, Read-PEUInt64, Convert-PEVirtualAddressToFileOffset, Get-PEMachineName, Get-PESubsystemName, Get-PELayout, Get-PESubsystemInfo, Get-PERequestedExecutionLevel, Get-PEOverlayOffset, Get-PEResourceInfo, Get-PEManagedResourceInfo, Read-PEResourceData, Get-PEVersionStringTable, Get-PEVersionTranslation, Export-PEResourceData, Get-PEDataDirectory, Get-PEImportedDll, Get-PEDelayImportedDll, Get-PEClrHeader, Get-PEManagedTargetFramework

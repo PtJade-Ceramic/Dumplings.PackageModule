@@ -353,3 +353,29 @@ Describe 'Shared archive helpers' {
     $Ranges[0].EntryCount | Should -Be 1
   }
 }
+
+Describe 'Get-PEVersionTranslation' {
+  It 'reads the languages a PE version resource states' {
+    $ExecutablePath = (Get-Process -Id $PID).Path
+    $Translations = @(Get-PEVersionTranslation -Path $ExecutablePath)
+
+    $Translations.Count | Should -BeGreaterThan 0
+    # The resource of an executable can state a neutral language, so only the code page is bounded.
+    $Translations[0].LanguageId | Should -BeOfType [uint16]
+    $Translations[0].CodePage | Should -BeGreaterThan 0
+    $Translations.LanguageId | Should -Contain $Translations[0].LanguageId
+  }
+
+  It 'reads the translations through a caller-owned stream without moving it' {
+    $ExecutablePath = (Get-Process -Id $PID).Path
+    $Stream = [IO.File]::OpenRead($ExecutablePath)
+    $Stream.Position = 9
+    try {
+      $Layout = Get-PELayout -Stream $Stream
+      $Translations = @(Get-PEVersionTranslation -Stream $Stream -Layout $Layout)
+
+      $Translations.Count | Should -BeGreaterThan 0
+      $Stream.Position | Should -Be 9
+    } finally { $Stream.Dispose() }
+  }
+}
