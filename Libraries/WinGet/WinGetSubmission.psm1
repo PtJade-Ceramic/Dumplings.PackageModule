@@ -819,14 +819,26 @@ function Send-WinGetManifest {
     # carries the manifest changes even when the origin fork is behind upstream. The branch is created in the
     # origin repo instead of upstream to avoid the occasional "ref not found" failure, and a fork that does
     # not contain the upstream commit falls back to the head of the origin branch.
+    # The refusal is also occasional for a commit the fork does contain, and the fallback silently loses the
+    # base the submission chose, so the request is attempted again before the base is given up.
     $SourceArguments = @{}
     if ($BranchBaseRevision) { $SourceArguments.SourceSha = $BranchBaseRevision }
-    try {
-      $NewBranch = New-WinGetGitHubBranch -Name $NewBranchName -RepoOwner $OriginRepoOwner -RepoName $OriginRepoName -RepoBranch $OriginRepoBranch @SourceArguments
-    } catch {
-      if (-not $SourceArguments.ContainsKey('SourceSha')) { throw }
-      $Task.Log("Failed to create the candidate branch at ${BranchBaseRevision} in ${OriginRepoOwner}/${OriginRepoName}: ${_}. Retrying from the current head of ${OriginRepoOwner}/${OriginRepoName}:${OriginRepoBranch}.", 'Warning')
-      $NewBranch = New-WinGetGitHubBranch -Name $NewBranchName -RepoOwner $OriginRepoOwner -RepoName $OriginRepoName -RepoBranch $OriginRepoBranch
+    $BranchAttempts = $SourceArguments.ContainsKey('SourceSha') ? 3 : 1
+    for ($Attempt = 1; ; $Attempt++) {
+      try {
+        $NewBranch = New-WinGetGitHubBranch -Name $NewBranchName -RepoOwner $OriginRepoOwner -RepoName $OriginRepoName -RepoBranch $OriginRepoBranch @SourceArguments
+        break
+      } catch {
+        if ($Attempt -lt $BranchAttempts) {
+          $Task.Log("Failed to create the candidate branch at ${BranchBaseRevision} in ${OriginRepoOwner}/${OriginRepoName} (attempt ${Attempt} of ${BranchAttempts}): ${_}", 'Warning')
+          Start-Sleep -Seconds (2 * $Attempt)
+          continue
+        }
+        if (-not $SourceArguments.ContainsKey('SourceSha')) { throw }
+        $Task.Log("Failed to create the candidate branch at ${BranchBaseRevision} in ${OriginRepoOwner}/${OriginRepoName}: ${_}. Retrying from the current head of ${OriginRepoOwner}/${OriginRepoName}:${OriginRepoBranch}.", 'Warning')
+        $NewBranch = New-WinGetGitHubBranch -Name $NewBranchName -RepoOwner $OriginRepoOwner -RepoName $OriginRepoName -RepoBranch $OriginRepoBranch
+        break
+      }
     }
 
     # Upload new manifests
