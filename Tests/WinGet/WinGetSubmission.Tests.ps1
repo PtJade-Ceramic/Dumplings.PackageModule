@@ -342,6 +342,7 @@ Describe 'Send-WinGetManifest comparison failure policy' -Tag Unit {
     Mock Get-WinGetGitHubSubmissionCommit -ModuleName WinGetSubmission { $null }
     Mock Get-WinGetGitHubManifestVersionCommit -ModuleName WinGetSubmission { $null }
     Mock Get-WinGetGitHubBranch -ModuleName WinGetSubmission { @{ object = @{ sha = 'a' * 40 } } }
+    Mock Invoke-GitHubApi -ModuleName WinGetSubmission { [pscustomobject]@{ sha = 'd' * 40 } }
     Mock Get-WinGetGitHubPackageVersion -ModuleName WinGetSubmission { '1.0' }
     Mock Get-WinGetGitHubApiTokenUser -ModuleName WinGetSubmission { @{ login = 'DumplingsBot' } }
     Mock Find-WinGetGitHubPullRequest -ModuleName WinGetSubmission { @{ items = @() } }
@@ -992,6 +993,7 @@ Describe 'Send-WinGetManifest candidate branch base' -Tag Unit {
     Mock Get-WinGetGitHubSubmissionCommit -ModuleName WinGetSubmission { [pscustomobject]@{ sha = ('d' * 40); Path = 'manifests/v/Vendor/Package/1.0'; commit = [pscustomobject]@{ committer = [pscustomobject]@{ date = '2026-01-01T00:00:00Z' } } } }
     Mock Get-WinGetGitHubManifestVersionCommit -ModuleName WinGetSubmission { $null }
     Mock Get-WinGetGitHubBranch -ModuleName WinGetSubmission { @{ object = @{ sha = 'a' * 40 } } }
+    Mock Invoke-GitHubApi -ModuleName WinGetSubmission { [pscustomobject]@{ sha = 'd' * 40 } }
     Mock Get-WinGetGitHubPackageVersion -ModuleName WinGetSubmission { '1.0' }
     Mock Get-WinGetGitHubApiTokenUser -ModuleName WinGetSubmission { @{ login = 'DumplingsBot' } }
     Mock Find-WinGetGitHubPullRequest -ModuleName WinGetSubmission { @{ items = @() } }
@@ -1041,5 +1043,76 @@ Describe 'Send-WinGetManifest candidate branch base' -Tag Unit {
     Should -Invoke New-WinGetGitHubBranch -ModuleName WinGetSubmission -Exactly 3 -ParameterFilter { $SourceSha -eq ('d' * 40) }
     Should -Invoke New-WinGetGitHubBranch -ModuleName WinGetSubmission -Exactly 1 -ParameterFilter { -not $SourceSha }
     @($Script:SubmissionTask.Logs.Where({ $_.Level -eq 'Warning' -and $_.Message -like '*Retrying from the current head*' })) | Should -HaveCount 1
+  }
+}
+
+Describe 'Send-WinGetManifest branch base availability' -Tag Unit {
+  BeforeEach {
+    $Global:DumplingsPreference = @{ WinGetOriginRepoOwner = 'DumplingsBot' }
+    $Global:DumplingsOutput = $TestDrive
+    $Script:SubmissionTask = [pscustomobject]@{
+      Config         = @{ WinGetPackageIdentifier = 'Vendor.Package'; RemoveLastVersion = $false }
+      CurrentState   = [ordered]@{
+        Version   = '2.0'
+        Installer = @([ordered]@{ Architecture = 'x64'; InstallerUrl = 'https://example.test/setup-v2.exe' })
+        Locale    = @()
+      }
+      InstallerFiles = [ordered]@{}
+      Logs           = [Collections.Generic.List[object]]::new()
+    }
+    $Script:SubmissionTask | Add-Member -MemberType ScriptMethod -Name Log -Value {
+      param($Message, $Level)
+      $this.Logs.Add([pscustomobject]@{ Message = $Message; Level = $Level })
+    }
+    $Script:ExistingPullRequest = Get-TestPullRequest -Author DumplingsBot -Number 42
+    $Script:CandidateChange = Get-TestFileChange -FileName 'manifests/v/Vendor/Package/2.0/Vendor.Package.yaml' -Status added -Sha ('c' * 40)
+
+    Mock Get-WinGetLocalRepoPath -ModuleName WinGetSubmission { $null }
+    Mock Get-WinGetGitHubSubmissionCommit -ModuleName WinGetSubmission { [pscustomobject]@{ sha = ('d' * 40); Path = 'manifests/v/Vendor/Package/1.0'; commit = [pscustomobject]@{ committer = [pscustomobject]@{ date = '2026-01-01T00:00:00Z' } } } }
+    Mock Get-WinGetGitHubManifestVersionCommit -ModuleName WinGetSubmission { $null }
+    Mock Get-WinGetGitHubBranch -ModuleName WinGetSubmission { @{ object = @{ sha = 'a' * 40 } } }
+    Mock Get-WinGetGitHubPackageVersion -ModuleName WinGetSubmission { '1.0' }
+    Mock Get-WinGetGitHubApiTokenUser -ModuleName WinGetSubmission { @{ login = 'DumplingsBot' } }
+    Mock Find-WinGetGitHubPullRequest -ModuleName WinGetSubmission { @{ items = @() } }
+    Mock Read-WinGetGitHubManifests -ModuleName WinGetSubmission { 'reference manifests' }
+    Mock ConvertFrom-WinGetManifestYaml -ModuleName WinGetSubmission { @{ Installers = @() } }
+    Mock Update-WinGetManifest -ModuleName WinGetSubmission { @{ Installers = @() } }
+    Mock ConvertTo-WinGetManifestYaml -ModuleName WinGetSubmission { @{ Version = 'candidate manifest'; Locale = @{} } }
+    Mock Add-WinGetLocalManifests -ModuleName WinGetSubmission {}
+    Mock Test-WinGetManifest -ModuleName WinGetSubmission {}
+    Mock Add-WinGetGitHubManifests -ModuleName WinGetSubmission { 'b' * 40 }
+    Mock Get-WinGetGitHubComparison -ModuleName WinGetSubmission { @{ files = @($Script:CandidateChange) } }
+    Mock Get-WinGetGitHubPullRequestFile -ModuleName WinGetSubmission { $Script:CandidateChange }
+    Mock Invoke-WinGetSubmissionCandidateBranchCleanup -ModuleName WinGetSubmission {}
+    Mock Get-WinGetGitHubPullRequestForHead -ModuleName WinGetSubmission { @() }
+    Mock New-WinGetGitHubPullRequest -ModuleName WinGetSubmission {
+      @{ number = 43; title = 'New version: Vendor.Package version 2.0'; html_url = 'https://example.test/pr/43' }
+    }
+    Mock Close-WinGetGitHubPullRequest -ModuleName WinGetSubmission {}
+    Mock Start-Sleep -ModuleName WinGetSubmission {}
+    Mock Get-WinGetPendingPackageReference -ModuleName WinGetSubmission { throw 'Pending fallback must not run without opt-in and a missing package.' }
+    Mock Update-WinGetPendingPackagePullRequest -ModuleName WinGetSubmission {}
+    Mock Test-WinGetPendingPackageContentEquality -ModuleName WinGetSubmission { $false }
+  }
+
+  It 'starts from the origin head without trying the base when the origin cannot resolve it' {
+    Mock Invoke-GitHubApi -ModuleName WinGetSubmission { throw 'GitHub API request GET https://api.github.com/repos/DumplingsBot/winget-pkgs/commits/ddd failed: HTTP 404 Not Found' }
+    Mock New-WinGetGitHubBranch -ModuleName WinGetSubmission { @{ object = @{ sha = 'a' * 40 } } }
+
+    Send-WinGetManifest -Task $Script:SubmissionTask
+
+    Should -Invoke New-WinGetGitHubBranch -ModuleName WinGetSubmission -Exactly 0 -ParameterFilter { $SourceSha }
+    Should -Invoke New-WinGetGitHubBranch -ModuleName WinGetSubmission -Exactly 1 -ParameterFilter { -not $SourceSha }
+    @($Script:SubmissionTask.Logs.Where({ $_.Level -eq 'Warning' -and $_.Message -like '*cannot resolve the commit*' })) | Should -HaveCount 1
+  }
+
+  It 'keeps the base when the origin resolves it' {
+    Mock Invoke-GitHubApi -ModuleName WinGetSubmission { [pscustomobject]@{ sha = 'd' * 40 } }
+    Mock New-WinGetGitHubBranch -ModuleName WinGetSubmission { @{ object = @{ sha = 'a' * 40 } } }
+
+    Send-WinGetManifest -Task $Script:SubmissionTask
+
+    Should -Invoke Invoke-GitHubApi -ModuleName WinGetSubmission -Exactly 1 -ParameterFilter { $Uri -like '*/commits/ddd*' }
+    Should -Invoke New-WinGetGitHubBranch -ModuleName WinGetSubmission -Exactly 1 -ParameterFilter { $SourceSha -eq ('d' * 40) }
   }
 }

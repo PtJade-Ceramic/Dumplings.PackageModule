@@ -823,6 +823,18 @@ function Send-WinGetManifest {
     # base the submission chose, so the request is attempted again before the base is given up.
     $SourceArguments = @{}
     if ($BranchBaseRevision) { $SourceArguments.SourceSha = $BranchBaseRevision }
+    # A ref can only be created at a commit the origin repository resolves. Asking it for that commit
+    # first turns a refusal that would otherwise cost three attempts into one explained decision, and
+    # the read is also the cheapest way to have the fork hold the object it is about to be pointed at.
+    if ($SourceArguments.ContainsKey('SourceSha')) {
+      try {
+        $null = Invoke-GitHubApi -Uri "https://api.github.com/repos/${OriginRepoOwner}/${OriginRepoName}/commits/$($SourceArguments.SourceSha)"
+      } catch {
+        $Task.Log("The origin repository cannot resolve the commit ${BranchBaseRevision} the submission depends on, so the candidate branch starts from the origin head: ${_}", 'Warning')
+        $SourceArguments.Remove('SourceSha')
+        $BranchBaseRevision = $null
+      }
+    }
     $BranchAttempts = $SourceArguments.ContainsKey('SourceSha') ? 3 : 1
     for ($Attempt = 1; ; $Attempt++) {
       try {
