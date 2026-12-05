@@ -373,4 +373,41 @@ function Test-RetryDelayBudget {
     $DelaySeconds -le $MaximumSeconds -and $DelaySeconds -le ($MaximumTotalSeconds - $UsedSeconds)
 }
 
-Export-ModuleMember -Function Split-Uri, Join-Uri, Get-RedirectedUrl, Get-WebResponseHeader, Get-RedirectedUrls, Get-RedirectedUrl1st, Get-EmbeddedJson, Get-EmbeddedLinks, Read-ResponseContent, Test-RetryDelayBudget -Variable DumplingsDefaultUserAgent, DumplingsBrowserUserAgent, DumplingsInternetExplorerUserAgent
+function Get-WinGetArchivedPage {
+  <#
+  .SYNOPSIS
+    Read the archived copy of a page that is nearest to a date.
+  .DESCRIPTION
+    A page the publisher rewrote describes a later release, so a task that documents an older release reads the archived copy instead. The archive answers a dated request with the capture nearest that date, and it rate-limits callers that ask too often and answers slowly, so the read is retried with spaced attempts and the capture it actually answered with is reported instead of the date that was asked for.
+  .PARAMETER Uri
+    Address of the page as the publisher served it.
+  .PARAMETER Date
+    Date the requested copy is nearest to.
+  .PARAMETER MaximumAttempts
+    Number of attempts before the failure is raised.
+  .OUTPUTS
+    Content of the archived page and the capture stamp that answered.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Mandatory, Position = 0)][uri]$Uri,
+    [Parameter(Mandatory, Position = 1)][datetime]$Date,
+    [ValidateRange(1, 10)][int]$MaximumAttempts = 4
+  )
+
+  $Target = "https://web.archive.org/web/$($Date.ToString('yyyyMMdd'))id_/$Uri"
+  for ($Attempt = 1; ; $Attempt++) {
+    try {
+      $Response = Invoke-WebRequest -Uri $Target -MaximumRedirection 5 -ConnectionTimeoutSeconds 20 -OperationTimeoutSeconds 60 -ErrorAction Stop
+      return [pscustomobject][ordered]@{
+        Content = $Response.Content
+        Capture = [regex]::Match([string]$Response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri, '/web/(?<Stamp>\d{8,14})').Groups['Stamp'].Value
+      }
+    } catch {
+      if ($Attempt -ge $MaximumAttempts) { throw }
+      Start-Sleep -Seconds (5 * $Attempt)
+    }
+  }
+}
+
+Export-ModuleMember -Function Split-Uri, Join-Uri, Get-RedirectedUrl, Get-WebResponseHeader, Get-WinGetArchivedPage, Get-RedirectedUrls, Get-RedirectedUrl1st, Get-EmbeddedJson, Get-EmbeddedLinks, Read-ResponseContent, Test-RetryDelayBudget -Variable DumplingsDefaultUserAgent, DumplingsBrowserUserAgent, DumplingsInternetExplorerUserAgent

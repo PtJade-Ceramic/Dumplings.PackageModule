@@ -388,6 +388,34 @@ function Set-WinGetManifestDefaultLocale {
   return New-WinGetManifestModel -PackageIdentifier ([string]$Manifest.PackageIdentifier) -PackageVersion ([string]$Manifest.PackageVersion) -Channel ([string]$Manifest.Channel) -Moniker ([string]$Manifest.Moniker) -ManifestVersion ([string]$Manifest.ManifestVersion) -InstallerDefaults $Manifest.InstallerDefaults -Installers ([System.Collections.IDictionary[]]@($Manifest.Installers)) -DefaultLocalization $Promoted -Localizations ([System.Collections.IDictionary[]](@($Manifest.DefaultLocalization) + @($Manifest.Localizations | Where-Object -FilterScript { [string]$_['PackageLocale'] -ine $Locale }))) -SourceFormat ([string]$Manifest.SourceFormat)
 }
 
+function Resolve-WinGetLocaleTag {
+  <#
+  .SYNOPSIS
+    Resolve a language a server or a document states to a locale tag a manifest set declares.
+  .DESCRIPTION
+    A page states its language as a BCP-47 tag that need not match the tag a package uses: a page can say zh while the manifests declare zh-CN, or say zh-Hans-CN. The exact tag wins; otherwise a language names a declared tag only when exactly one declared tag shares its primary subtag, because choosing between en-US and en-GB from a bare en would invent a decision the publisher did not make.
+  .PARAMETER Language
+    Language the source states, such as the value of an html lang attribute.
+  .PARAMETER DeclaredTag
+    Package locales the manifest set declares.
+  .OUTPUTS
+    The declared tag, or nothing when the language names no single declared tag.
+  #>
+  [OutputType([string])]
+  param (
+    [AllowEmptyString()][string]$Language,
+    [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$DeclaredTag
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Language)) { return }
+  $Tags = @($DeclaredTag | Where-Object -FilterScript { -not [string]::IsNullOrWhiteSpace($_) })
+  $Exact = @($Tags | Where-Object -FilterScript { $_ -ieq $Language }) | Select-Object -First 1
+  if ($Exact) { return $Exact }
+  $Language = ($Language -split '[-_]')[0]
+  $Candidates = @($Tags | Where-Object -FilterScript { ($_ -split '[-_]')[0] -ieq $Language })
+  if ($Candidates.Count -eq 1) { return $Candidates[0] }
+}
+
 function Optimize-WinGetManifest {
   <#
   .SYNOPSIS
@@ -616,4 +644,4 @@ function ConvertTo-WinGetMergedManifest {
   }
 }
 
-Export-ModuleMember -Function Merge-WinGetManifestDictionary, Get-WinGetManifestEffectiveInstallerType, Get-WinGetInstallerPropertyCatalog, Get-WinGetAuthoredEffectiveInstallers, Get-WinGetManifestCompactedInstallerData, New-WinGetManifestModel, Set-WinGetManifestDefaultLocale, Optimize-WinGetManifest, ConvertFrom-WinGetMergedManifest, ConvertTo-WinGetMergedManifest
+Export-ModuleMember -Function Merge-WinGetManifestDictionary, Get-WinGetManifestEffectiveInstallerType, Get-WinGetInstallerPropertyCatalog, Get-WinGetAuthoredEffectiveInstallers, Get-WinGetManifestCompactedInstallerData, New-WinGetManifestModel, Set-WinGetManifestDefaultLocale, Resolve-WinGetLocaleTag, Optimize-WinGetManifest, ConvertFrom-WinGetMergedManifest, ConvertTo-WinGetMergedManifest
