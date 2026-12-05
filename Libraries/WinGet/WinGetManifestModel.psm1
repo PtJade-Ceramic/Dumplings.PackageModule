@@ -358,6 +358,36 @@ function New-WinGetManifestModel {
   }
 }
 
+function Set-WinGetManifestDefaultLocale {
+  <#
+  .SYNOPSIS
+    Make a declared localization the default localization of a logical manifest model.
+  .DESCRIPTION
+    A package states one language as its default: WinGet falls back to it and its document carries
+    the moniker. The set a task rewrites is authored upstream, so its default locale is the one a
+    hand-written manifest chose, which is not always the language the publisher ships. Moving the
+    role to a localization the model declares demotes the authored default to an additional
+    localization and leaves the fields of both documents as they are.
+  .PARAMETER Manifest
+    Logical manifest model returned by ConvertFrom-WinGetManifestYaml or New-WinGetManifestModel.
+  .PARAMETER Locale
+    Package locale to make the default. The model has to declare it.
+  .OUTPUTS
+    The model with the role moved. A model that already declares the locale as its default is
+    returned as it is.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Mandatory)]$Manifest,
+    [Parameter(Mandatory)][string]$Locale
+  )
+
+  if ([string]$Manifest.DefaultLocalization['PackageLocale'] -ieq $Locale) { return $Manifest }
+  $Promoted = @($Manifest.Localizations | Where-Object -FilterScript { [string]$_['PackageLocale'] -ieq $Locale }) | Select-Object -First 1
+  if (-not $Promoted) { throw "The manifest set declares no '$Locale' localization, so it cannot become the default localization" }
+  return New-WinGetManifestModel -PackageIdentifier ([string]$Manifest.PackageIdentifier) -PackageVersion ([string]$Manifest.PackageVersion) -Channel ([string]$Manifest.Channel) -Moniker ([string]$Manifest.Moniker) -ManifestVersion ([string]$Manifest.ManifestVersion) -InstallerDefaults $Manifest.InstallerDefaults -Installers ([System.Collections.IDictionary[]]@($Manifest.Installers)) -DefaultLocalization $Promoted -Localizations ([System.Collections.IDictionary[]](@($Manifest.DefaultLocalization) + @($Manifest.Localizations | Where-Object -FilterScript { [string]$_['PackageLocale'] -ine $Locale }))) -SourceFormat ([string]$Manifest.SourceFormat)
+}
+
 function Optimize-WinGetManifest {
   <#
   .SYNOPSIS
@@ -586,4 +616,4 @@ function ConvertTo-WinGetMergedManifest {
   }
 }
 
-Export-ModuleMember -Function Merge-WinGetManifestDictionary, Get-WinGetManifestEffectiveInstallerType, Get-WinGetInstallerPropertyCatalog, Get-WinGetAuthoredEffectiveInstallers, Get-WinGetManifestCompactedInstallerData, New-WinGetManifestModel, Optimize-WinGetManifest, ConvertFrom-WinGetMergedManifest, ConvertTo-WinGetMergedManifest
+Export-ModuleMember -Function Merge-WinGetManifestDictionary, Get-WinGetManifestEffectiveInstallerType, Get-WinGetInstallerPropertyCatalog, Get-WinGetAuthoredEffectiveInstallers, Get-WinGetManifestCompactedInstallerData, New-WinGetManifestModel, Set-WinGetManifestDefaultLocale, Optimize-WinGetManifest, ConvertFrom-WinGetMergedManifest, ConvertTo-WinGetMergedManifest

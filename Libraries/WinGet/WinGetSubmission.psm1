@@ -705,6 +705,14 @@ function Send-WinGetManifest {
       $PublishedManifest = $ReferenceContent | ConvertFrom-WinGetManifestYaml
     }
     $RefManifest = $PendingReference ? $PendingReference.Manifest : $PublishedManifest
+    # A task states the language the package falls back to when the reference set declares one the
+    # publisher does not ship in. The pipeline moves the default locale for every submission the same
+    # way, so a task states the locale instead of editing the documents it rewrites.
+    $StatedDefaultLocale = [string]$Task.CurrentState['DefaultLocale']
+    if ($RefManifest -and $StatedDefaultLocale -and $StatedDefaultLocale -ine [string]$RefManifest.DefaultLocalization['PackageLocale']) {
+      $Task.Log("The task states ${StatedDefaultLocale} as the default locale, so it replaces $($RefManifest.DefaultLocalization['PackageLocale'])", 'Info')
+      $RefManifest = Set-WinGetManifestDefaultLocale -Manifest $RefManifest -Locale $StatedDefaultLocale
+    }
     # Update the manifests
     if ($SkipInstallerAnalysis) {
       $Task.Log('Skipping installer analysis while generating WinGet manifests as configured', 'Info')
