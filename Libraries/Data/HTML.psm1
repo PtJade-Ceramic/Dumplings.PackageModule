@@ -468,6 +468,62 @@ function ConvertFrom-HtmlTable {
   return $Lines -join "`n"
 }
 
+function Get-HtmlMenuLink {
+  <#
+  .SYNOPSIS
+    Read the label and address pairs a page states for its navigation menus.
+  .DESCRIPTION
+    A marketing site states its menus as data rather than as markup, and the same page can carry that data as JSON in a script block or as escaped JSON inside hydration text. Both forms pair a label with the address it leads to, and the reader normalizes the escaping before pairing them, so a caller reads one shape.
+  .PARAMETER Content
+    The page text.
+  .PARAMETER Anchor
+    Optional text the menu starts at. A page can state several menus and name the same page in more than one of them with different wording, so a caller that wants a particular menu passes the text the menu follows.
+  .PARAMETER PathKey
+    Address key the page uses. A site names it path in one build and link in another, so both are matched by default.
+  .OUTPUTS
+    Objects with Label and Path, in the order the page states them, with a repeated address kept once.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Position = 0, ValueFromPipeline, Mandatory)][AllowEmptyString()][string]$Content,
+    [AllowEmptyString()][string]$Anchor,
+    [ValidateSet('path', 'link', 'any')][string]$PathKey = 'any'
+  )
+
+  process {
+    # Hydration data escapes its quotes, and both forms name the same pairs once unescaped.
+    $Text = $Content.Replace('\"', '"')
+    if (-not [string]::IsNullOrEmpty($Anchor)) {
+      $AnchorIndex = $Text.IndexOf($Anchor, [StringComparison]::Ordinal)
+      if ($AnchorIndex -ge 0) { $Text = $Text.Substring($AnchorIndex) }
+    }
+    # Hydration data separates a pair with an escaped newline, which the unescaped form states as
+    # whitespace, so both separators are accepted. A page can name the same address in more than one
+    # menu, so an address that has already been read is skipped.
+    $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($Match in
+      [regex]::Matches(
+        $Text, (
+          '"label"\s*:\s*"(?<Label>[^"]+)"\s*,\s*(?:\\n)?\s*"' + $(
+            switch ($PathKey) {
+              'path' { 'path' }
+              'link' { 'link' }
+              default { '(?:path|link)' }
+            }
+          ) + '"\s*:\s*"(?<Path>[^"]+)"'
+        )
+      )
+    ) {
+      $Path = $Match.Groups['Path'].Value
+      if (-not $Seen.Add($Path)) { continue }
+      [pscustomobject][ordered]@{
+        Label = [regex]::Unescape($Match.Groups['Label'].Value)
+        Path  = $Path
+      }
+    }
+  }
+}
+
 function Get-TextContent {
   <#
   .SYNOPSIS
@@ -645,4 +701,4 @@ function Convert-MarkdownToHtml {
   }
 }
 
-Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-TextContent, Convert-MarkdownToHtml
+Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-TextContent, Convert-MarkdownToHtml
