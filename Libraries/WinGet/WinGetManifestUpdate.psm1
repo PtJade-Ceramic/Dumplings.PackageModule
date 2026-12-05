@@ -1803,4 +1803,4 @@ function Update-WinGetManifest {
   }
 }
 
-Export-ModuleMember -Function Update-WinGetManifest -Variable 'WinGetUserAgent', 'WinGetBackupUserAgent', 'WinGetInstallerFiles'
+Export-ModuleMember -Function Update-WinGetManifest, Get-WinGetInstallerReleaseDate -Variable 'WinGetUserAgent', 'WinGetBackupUserAgent', 'WinGetInstallerFiles'
