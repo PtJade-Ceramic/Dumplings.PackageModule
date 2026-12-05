@@ -569,8 +569,9 @@ function Copy-WinGetManifestNote {
     without them deletes the explanation.
     Every comment block of the reference is re-inserted in front of the field it precedes. A block
     whose field the content no longer states is placed in front of ManifestType, which ends every
-    document. A block the content already states is left alone, so the generated header is not
-    duplicated.
+    document. A block the content already states is left alone, and the header block of the
+    reference is never carried, because the generated document writes its own header and a
+    reference from an older manifest version names a schema the document no longer uses.
     Both parameters accept one document or the raw multi-file bundle that Read-WinGetLocalManifests
     and ConvertTo-WinGetManifestYaml produce. A bundle recurses into each document slot, so nested
     document sets such as the locale documents keep the shape and order the bundle gave them.
@@ -610,6 +611,7 @@ function Copy-WinGetManifestNote {
           Text            = $BlockLines -join "`n"
           Lines           = $BlockLines.ToArray()
           Anchor          = $AnchorLine ? $AnchorLine.Name : $null
+          Header          = $BlockStart -eq 0 -and @($BlockLines | Where-Object -FilterScript { $_ -match '^#\s*yaml-language-server\s*:' }).Count -gt 0
           PrecededByBlank = $BlockStart -gt 0 -and [string]::IsNullOrWhiteSpace($ReferenceLines[$BlockStart - 1])
           FollowedByBlank = $Index -lt $ReferenceLines.Count -and [string]::IsNullOrWhiteSpace($ReferenceLines[$Index])
         })
@@ -620,23 +622,40 @@ function Copy-WinGetManifestNote {
     $ContentNormalized = $Content -replace "`r`n", "`n"
     $Lines = [System.Collections.Generic.List[string]]::new([string[]]($Content -split '\r?\n'))
     foreach ($Block in $Blocks) {
-      # The content may state the block itself, which is how the generated header needs no insertion.
-      if ($ContentNormalized.Contains($Block.Text)) { continue }
+      if (
+        # The generated document writes its own header, which names the manifest version it states, so a
+        # reference header that names an older one is never carried: the manifest would otherwise claim
+        # two schema versions.
+        $Block.Header -or
+        # The content may state the block itself, which is how the generated header needs no insertion.
+        $ContentNormalized.Contains($Block.Text)
+      ) { continue }
       # A block that names the fields it explains is a comment about them rather than about the line
-      # after it, so those names decide whether the document already carries the explanation. A field
-      # whose URL fails validation is written as a comment, and the reference block would then explain
-      # a value the document no longer states.
+      # after it, so those names decide whether the document still needs the block. A field the
+      # document states, as data or as a comment, is no longer omitted; when every field of the block
+      # is stated, the block explains nothing and is dropped. A block of field placeholders only is
+      # filtered line by line, so the placeholders of the fields still absent survive beside the
+      # values the document now states. A prose note explains the field it precedes, and only a field
+      # the document states as a comment removes it, because the note says why the field is absent.
+      $BlockLines = [System.Collections.Generic.List[string]]::new([string[]]$Block.Lines)
       $NotedFields = [System.Collections.Generic.List[string]]::new()
       foreach ($BlockLine in $Block.Lines) {
         $NotedMatch = [regex]::Match($BlockLine, '^#[ \t]*(?<Field>[A-Za-z][A-Za-z0-9]*):')
         if ($NotedMatch.Success) { $NotedFields.Add($NotedMatch.Groups['Field'].Value) }
       }
-      if ($NotedFields.Count -eq 0 -and $Block.Anchor) { $NotedFields.Add($Block.Anchor) }
-      $ContentStatesNotes = $NotedFields.Count -gt 0
-      foreach ($NotedField in $NotedFields) {
-        if ($ContentNormalized -notmatch "(?m)^#[ \t]*$([regex]::Escape($NotedField)):") { $ContentStatesNotes = $false }
+      if ($NotedFields.Count -gt 0) {
+        if (@($NotedFields | Where-Object -FilterScript { $ContentNormalized -match "(?m)^#?[ \t]*$([regex]::Escape($_)):" }).Count -eq $NotedFields.Count) { continue }
+        if ($BlockLines.Count -eq $NotedFields.Count) {
+          for ($BlockIndex = $BlockLines.Count - 1; $BlockIndex -ge 0; $BlockIndex--) {
+            $NotedMatch = [regex]::Match($BlockLines[$BlockIndex], '^#[ \t]*(?<Field>[A-Za-z][A-Za-z0-9]*):')
+            if (-not $NotedMatch.Success) { continue }
+            if ($ContentNormalized -match "(?m)^#?[ \t]*$([regex]::Escape($NotedMatch.Groups['Field'].Value)):") { $BlockLines.RemoveAt($BlockIndex) }
+          }
+        }
+      } elseif ($Block.Anchor -and $ContentNormalized -match "(?m)^#[ \t]*$([regex]::Escape($Block.Anchor)):") {
+        continue
       }
-      if ($ContentStatesNotes) { continue }
+      if ($BlockLines.Count -eq 0) { continue }
 
       $AnchorLine = $Block.Anchor ? (Find-WinGetManifestFieldLine -Lines $Lines -Field $Block.Anchor) : $null
       if (-not $AnchorLine) { $AnchorLine = Find-WinGetManifestFieldLine -Lines $Lines -Field 'ManifestType' }
@@ -648,7 +667,7 @@ function Copy-WinGetManifestNote {
         $Lines.RemoveAt($At - 1)
         $At--
       }
-      foreach ($Line in $Block.Lines) {
+      foreach ($Line in $BlockLines) {
         $Lines.Insert($At, $Line)
         $At++
       }

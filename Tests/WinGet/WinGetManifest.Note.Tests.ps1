@@ -65,6 +65,27 @@ Describe 'Copy-WinGetManifestNote' -Tag Unit {
     [regex]::Matches($Result, [regex]::Escape('# yaml-language-server')).Count | Should -Be 1
   }
 
+  It 'replaces a reference header that names an older manifest version (<Case>)' -ForEach @(
+    @{ Case = 'alone'; Note = @() }
+    @{ Case = 'and keeps the note that follows it'; Note = @('# The publisher name is the upstream display name.') }
+  ) {
+    # An older tool version wrote its own generated header, and a note that followed that header is
+    # carried over in front of the field it precedes.
+    $Reference = (@(
+        '# Created with YamlCreate.ps1 v2.4.3 $debug=AUSU.CRLF.7-4-6.Win32NT'
+        '# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json'
+        ''
+      ) + $Note + $Identity + $Tail) -join "`n"
+    $Content = @($Header + '' + $Identity + $Tail) -join "`n"
+    $Expected = @($Header + '' + $Note + $Identity + $Tail) -join "`n"
+
+    $Result = Copy-WinGetManifestNote -Reference $Reference -Content $Content
+
+    $Result | Should -BeExactly $Expected
+    [regex]::Matches($Result, [regex]::Escape('yaml-language-server')).Count | Should -Be 1
+    $Result | Should -Not -Match '1\.9\.0'
+  }
+
   It 'keeps the block against the line it follows when the reference gave it no blank line' {
     $Reference = @(
       'PackageIdentifier: Example.Package'
@@ -118,6 +139,19 @@ Describe 'Copy-WinGetManifestNote' -Tag Unit {
     [regex]::Matches($Result, '(?m)^#[ \t]*Documentations:').Count | Should -Be 1
     $Result | Should -BeExactly $Content
   }
+  It 'keeps the placeholders of the fields the content still omits' {
+    # A published document states the fields it does not fill as one block of placeholders, so a
+    # rewrite that fills some of them leaves the placeholders of the others in place.
+    $Reference = @($Header + '' + '# ReleaseNotes:' + '# ReleaseNotesUrl:' + '# PurchaseUrl:' + $Identity + $Tail) -join "`n"
+    $Content = @($Header + '' + $Identity + 'ReleaseNotes: Example notes.' + $Tail) -join "`n"
+
+    $Result = Copy-WinGetManifestNote -Reference $Reference -Content $Content
+
+    [regex]::Matches($Result, '(?m)^#[ \t]*ReleaseNotes:').Count | Should -Be 0
+    $Result | Should -Match '(?m)^#[ \t]*ReleaseNotesUrl:'
+    $Result | Should -Match '(?m)^#[ \t]*PurchaseUrl:'
+  }
+
   It 'treats a block the content states with other line endings as already stated' {
     $Reference = @($Header + '' + $Identity + $Tail) -join "`n"
     $Content = @($Header + '' + $Identity + $Tail) -join "`r`n"
