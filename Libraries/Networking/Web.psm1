@@ -373,12 +373,60 @@ function Test-RetryDelayBudget {
     $DelaySeconds -le $MaximumSeconds -and $DelaySeconds -le ($MaximumTotalSeconds - $UsedSeconds)
 }
 
+function Get-WebResponseBody {
+  <#
+  .SYNOPSIS
+    Read the answer a server sends without following the redirect it states.
+  .DESCRIPTION
+    A redirect is part of the answer rather than a new request, and the body beside it can hold the page the visitor would have been shown, so a caller that reads that page needs the answer the server gave instead of the page the redirect leads to. The body is decoded before the response is disposed, and the headers are keyed without regard to casing because a server states them beside the values they name.
+  .PARAMETER Uri
+    Address to request.
+  .PARAMETER OperationTimeoutSeconds
+    Time the whole request may take.
+  .OUTPUTS
+    Status code, headers, and the decoded body.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Mandatory, Position = 0)][string]$Uri,
+    [ValidateRange(1, [int]::MaxValue)][int]$OperationTimeoutSeconds = 90
+  )
+
+  $Handler = [System.Net.Http.HttpClientHandler]@{
+    AllowAutoRedirect      = $false
+    AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate -bor [System.Net.DecompressionMethods]::Brotli
+  }
+  $Client = [System.Net.Http.HttpClient]::new($Handler)
+  $Client.Timeout = [timespan]::FromSeconds($OperationTimeoutSeconds)
+  $Request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
+  $Request.Headers.TryAddWithoutValidation('User-Agent', $DumplingsDefaultUserAgent) | Out-Null
+  $Response = $null
+  try {
+    $Response = $Client.Send($Request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+    $Headers = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($Header in $Response.Headers) { $Headers[$Header.Key] = @($Header.Value) }
+    foreach ($Header in $Response.Content.Headers) { $Headers[$Header.Key] = @($Header.Value) }
+    [pscustomobject][ordered]@{
+      StatusCode = [int]$Response.StatusCode
+      Headers    = $Headers
+      Content    = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    }
+  } finally {
+    if ($Response) { $Response.Dispose() }
+    $Request.Dispose()
+    $Client.Dispose()
+    $Handler.Dispose()
+  }
+}
+
 function Get-WinGetArchivedPage {
   <#
   .SYNOPSIS
     Read the archived copy of a page that is nearest to a date.
   .DESCRIPTION
     A page the publisher rewrote describes a later release, so a task that documents an older release reads the archived copy instead. The archive answers a dated request with the capture nearest that date, and it rate-limits callers that ask too often and answers slowly, so the read is retried with spaced attempts and the capture it actually answered with is reported instead of the date that was asked for.
+
+    The archive answers in two redirects that mean different things. The first names the capture a dated request resolved to, and it is followed. The second is the redirect the crawl itself recorded, and it is left unfollowed, because the body beside it holds the page the publisher served before redirecting the visitor: a publisher that sends visitors of one market to another site still serves those visitors its own page, and the crawl records that page beside the redirect it answered with. Following that redirect instead reads the other site.
   .PARAMETER Uri
     Address of the page as the publisher served it.
   .PARAMETER Date
@@ -386,7 +434,7 @@ function Get-WinGetArchivedPage {
   .PARAMETER MaximumAttempts
     Number of attempts before the failure is raised.
   .OUTPUTS
-    Content of the archived page and the capture stamp that answered.
+    Content of the archived page, the capture stamp that answered, and the address the capture redirected a visitor to, or nothing when the capture redirected without a page. The anchor the archive states the redirect with is not part of the content.
   #>
   [OutputType([pscustomobject])]
   param (
@@ -398,10 +446,19 @@ function Get-WinGetArchivedPage {
   $Target = "https://web.archive.org/web/$($Date.ToString('yyyyMMdd'))id_/$Uri"
   for ($Attempt = 1; ; $Attempt++) {
     try {
-      $Response = Invoke-WebRequest -Uri $Target -MaximumRedirection 5 -ConnectionTimeoutSeconds 20 -OperationTimeoutSeconds 60 -ErrorAction Stop
+      $Redirect = $null
+      for ($Hop = 1; ; $Hop++) {
+        $Response = Get-WebResponseBody -Uri $Target
+        $Location = $Response.Headers.ContainsKey('location') ? [string]@($Response.Headers['location'])[0] : $null
+        $Redirect = $Location
+        if (-not $Response.Headers.ContainsKey('x-archive-redirect-reason') -or -not $Location) { break }
+        if ($Hop -gt 5) { throw "The archive resolved $Uri through more than five captures" }
+        $Target = [uri]::new([uri]$Target, $Location).AbsoluteUri
+      }
       return [pscustomobject][ordered]@{
-        Content = $Response.Content
-        Capture = [regex]::Match([string]$Response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri, '/web/(?<Stamp>\d{8,14})').Groups['Stamp'].Value
+        Content  = $Redirect ? ($Response.Content -replace '^\s*<a href="[^"]*">Found</a>\.?\s*', '') : $Response.Content
+        Capture  = [regex]::Match($Target, '/web/(?<Stamp>\d{8,14})').Groups['Stamp'].Value
+        Redirect = $Redirect
       }
     } catch {
       if ($Attempt -ge $MaximumAttempts) { throw }

@@ -34,24 +34,48 @@ Describe 'Resolve-WinGetLocaleTag' -Tag Unit {
 
 Describe 'Get-WinGetArchivedPage' -Tag Unit {
   It 'reports the capture the archive answered with instead of the requested date' {
-    $Response = [pscustomobject]@{
-      Content      = '<html lang="zh-CN"></html>'
-      BaseResponse = [pscustomobject]@{
-        RequestMessage = [pscustomobject]@{ RequestUri = [uri]'https://web.archive.org/web/20210826050131id_/https://www.feishu.cn/' }
+    Mock Get-WebResponseBody -ModuleName Web -ParameterFilter { $Uri -eq 'https://web.archive.org/web/20210825id_/https://www.feishu.cn/' } {
+      [pscustomobject]@{
+        StatusCode = 302
+        Headers    = @{
+          Location                    = @('https://web.archive.org/web/20210826050131id_/https://www.feishu.cn/')
+          'x-archive-redirect-reason' = @('found capture at 20210826050131')
+        }
+        Content    = ''
       }
     }
-    Mock Invoke-WebRequest -ModuleName Web { $Response }
+    Mock Get-WebResponseBody -ModuleName Web -ParameterFilter { $Uri -eq 'https://web.archive.org/web/20210826050131id_/https://www.feishu.cn/' } {
+      [pscustomobject]@{ StatusCode = 200; Headers = @{}; Content = '<html lang="zh-CN"></html>' }
+    }
 
     $Page = Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/' -Date ([datetime]'2021-08-25')
 
     $Page.Content | Should -BeLike '*lang="zh-CN"*'
     $Page.Capture | Should -BeExactly '20210826050131'
-    Should -Invoke Invoke-WebRequest -ModuleName Web -Times 1 -ParameterFilter { $Uri -eq 'https://web.archive.org/web/20210825id_/https://www.feishu.cn/' }
+    $Page.Redirect | Should -BeNullOrEmpty
+    Should -Invoke Get-WebResponseBody -ModuleName Web -Times 1 -ParameterFilter { $Uri -eq 'https://web.archive.org/web/20210825id_/https://www.feishu.cn/' }
+  }
+
+  It 'reads the page beside the redirect the crawl recorded instead of following it' {
+    Mock Get-WebResponseBody -ModuleName Web {
+      [pscustomobject]@{
+        StatusCode = 302
+        Headers    = @{ Location = @('https://web.archive.org/web/20230424222052id_/https://www.larksuite.com/en_us/?from_site=feishu') }
+        Content    = '<a href="https://www.larksuite.com/en_us/?from_site=feishu">Found</a>.' + "`n`n" + '<html lang="zh"><body>飞书</body></html>'
+      }
+    }
+
+    $Page = Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/' -Date ([datetime]'2023-04-24')
+
+    $Page.Content | Should -BeExactly '<html lang="zh"><body>飞书</body></html>'
+    $Page.Capture | Should -BeExactly '20230424'
+    $Page.Redirect | Should -BeExactly 'https://web.archive.org/web/20230424222052id_/https://www.larksuite.com/en_us/?from_site=feishu'
+    Should -Invoke Get-WebResponseBody -ModuleName Web -Times 1
   }
 
   It 'retries a failed attempt and raises the failure at the last one' {
     $Global:ArchiveAttempts = 0
-    Mock Invoke-WebRequest -ModuleName Web { $Global:ArchiveAttempts++; throw 'archive unavailable' }
+    Mock Get-WebResponseBody -ModuleName Web { $Global:ArchiveAttempts++; throw 'archive unavailable' }
 
     { Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/' -Date ([datetime]'2021-08-25') -MaximumAttempts 2 } | Should -Throw '*archive unavailable*'
     $Global:ArchiveAttempts | Should -Be 2
