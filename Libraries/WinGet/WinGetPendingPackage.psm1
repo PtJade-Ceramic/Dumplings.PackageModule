@@ -118,6 +118,7 @@ function Get-WinGetPendingPackageReference {
         if ($Files.Count -lt 3 -or $Files.Count -ne $PullRequest.changed_files) { throw 'The complete multi-file addition could not be established.' }
         $Version = $null
         $Paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $ModifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $RemovedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $RemovedVersion = $null
         foreach ($File in (ConvertTo-WinGetPendingPackageFileChange -File $Files)) {
@@ -134,6 +135,7 @@ function Get-WinGetPendingPackageReference {
             # them, so the PR that already edits the version this submission writes is the one being
             # rewritten, and the submission replaces its documents in place.
             if (-not $Paths.Add([string]$File.filename)) { throw 'The file list contains duplicate edits.' }
+            if (-not $ModifiedPaths.Add([string]$File.filename)) { throw 'The file list contains duplicate edits.' }
             if ($Version -and $Version -cne $FileVersion) { throw 'The PR edits more than one package version.' }
             $Version = $FileVersion
           } elseif ($PublishedPackageVersion -and $File.status -ceq 'removed') {
@@ -184,6 +186,7 @@ function Get-WinGetPendingPackageReference {
           Content               = $Content
           Manifest              = $Manifest
           Paths                 = [string[]]@($Paths)
+          ModifiedPaths         = [string[]]@($ModifiedPaths)
           RemovedPaths          = [string[]]@($RemovedPaths)
           RemovedPackageVersion = $RemovedVersion
         }
@@ -399,7 +402,8 @@ function Update-WinGetPendingPackagePullRequest {
   $Files = @(Get-WinGetGitHubPullRequestFile -PullRequestNumber $Number -RepoOwner $RepoOwner -RepoName $RepoName)
   $CurrentFiles = @(ConvertTo-WinGetPendingPackageFileChange -File $Files)
   $RemovedPaths = @($Reference.RemovedPaths | Where-Object { $_ })
-  if ($CurrentFiles.Count -ne $Reference.Paths.Count + $RemovedPaths.Count -or $CurrentFiles.Where({ -not (($_.status -ceq 'added' -and $_.filename -cin $Reference.Paths) -or ($_.status -ceq 'removed' -and $_.filename -cin $RemovedPaths)) }).Count) {
+  $ModifiedPaths = @($Reference.ModifiedPaths | Where-Object { $_ })
+  if ($CurrentFiles.Count -ne $Reference.Paths.Count + $RemovedPaths.Count -or $CurrentFiles.Where({ -not (($_.status -ceq 'added' -and $_.filename -cin $Reference.Paths) -or ($_.status -ceq 'modified' -and $_.filename -cin $ModifiedPaths) -or ($_.status -ceq 'removed' -and $_.filename -cin $RemovedPaths)) }).Count) {
     throw "PR #${Number} no longer has the captured addition/removal file delta. Rerun before updating it."
   }
   $AdditionalRemovals = @()

@@ -414,6 +414,31 @@ Describe 'Pending PR updates and exact-content comparison' -Tag Unit {
     Mock Get-WinGetGitHubApiTokenUser -ModuleName WinGetPendingPackage { throw 'Unexpected author-token probe.' }
   }
 
+  It 'updates a PR whose captured delta edits the submitted version' {
+    # A metadata rewrite edits the documents of a version that is already published, so the recheck
+    # accepts the modified files it captured instead of requiring the additions of a new version.
+    $Modified = @(New-TestPendingFiles | ForEach-Object { [pscustomobject]@{ filename = $_.filename; status = 'modified' } })
+    $Script:Reference | Add-Member -NotePropertyName ModifiedPaths -NotePropertyValue @($Modified.filename)
+    Mock Get-WinGetGitHubPullRequestFile -ModuleName WinGetPendingPackage { $Modified }
+    $Changed = New-TestPendingContent
+    $Changed.Locale['en-US'] = $Changed.Locale['en-US'].Replace('ShortDescription: Test package.', 'ShortDescription: Rewritten package.')
+    $Script:Parameters.Content = $Changed
+    $Script:Parameters.Title = 'Update: Vendor.Package version 1.0'
+
+    Update-WinGetPendingPackagePullRequest @Script:Parameters
+
+    Should -Invoke Add-WinGetGitHubManifests -ModuleName WinGetPendingPackage -Times 1
+  }
+
+  It 'rejects a PR whose edited files no longer match the captured delta' {
+    $Modified = @(New-TestPendingFiles | ForEach-Object { [pscustomobject]@{ filename = $_.filename; status = 'modified' } })
+    $Script:Reference | Add-Member -NotePropertyName ModifiedPaths -NotePropertyValue @($Modified.filename)
+    Mock Get-WinGetGitHubPullRequestFile -ModuleName WinGetPendingPackage { @($Modified | Select-Object -Skip 1) }
+
+    { Update-WinGetPendingPackagePullRequest @Script:Parameters } | Should -Throw '*no longer has the captured addition/removal file delta*'
+    Should -Invoke Add-WinGetGitHubManifests -ModuleName WinGetPendingPackage -Exactly 0
+  }
+
   It 'reports identical documents as unchanged even when the locales are enumerated in another order' {
     # A published set is stored alphabetically while a generated one states the default locale first, so
     # the comparison has to order by path. A dictionary offers no property for the pipeline to sort by,
