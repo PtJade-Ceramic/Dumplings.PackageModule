@@ -63,7 +63,9 @@ function Get-WinGetPendingPackageReference {
     Version this submission writes. A PR that adds exactly this version is a
     candidate even when it sorts below the published version, because adding a
     build the publisher no longer serves is a delivery of its own, and the PR
-    that already delivers it is the one the submission updates in place.
+    that already delivers it is the one the submission updates in place. A PR
+    that edits exactly this version is a candidate too, because a metadata
+    rewrite replaces the documents of a version that is already published.
   .PARAMETER AllowMissing
     Return no reference when no eligible PR exists, preserving normal submission.
   .OUTPUTS
@@ -126,6 +128,13 @@ function Get-WinGetPendingPackageReference {
           if ($File.status -ceq 'added') {
             if (-not $Paths.Add([string]$File.filename)) { throw 'The file list contains duplicate additions.' }
             if ($Version -and $Version -cne $FileVersion) { throw 'The PR adds more than one package version.' }
+            $Version = $FileVersion
+          } elseif ($File.status -ceq 'modified' -and $SubmittedPackageVersion -and $FileVersion -ceq $SubmittedPackageVersion) {
+            # A metadata rewrite edits the documents of the version it documents instead of adding
+            # them, so the PR that already edits the version this submission writes is the one being
+            # rewritten, and the submission replaces its documents in place.
+            if (-not $Paths.Add([string]$File.filename)) { throw 'The file list contains duplicate edits.' }
+            if ($Version -and $Version -cne $FileVersion) { throw 'The PR edits more than one package version.' }
             $Version = $FileVersion
           } elseif ($PublishedPackageVersion -and $File.status -ceq 'removed') {
             if (-not $RemovedPaths.Add([string]$File.filename)) { throw 'The file list contains duplicate removals.' }

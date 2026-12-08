@@ -199,6 +199,25 @@ Describe 'Trusted pending-package reference selection' -Tag Unit {
     (Get-WinGetPendingPackageReference @Script:Parameters).PullRequest.number | Should -Be 42
   }
 
+  It 'selects the PR that edits the submitted version so the rewrite replaces it in place' {
+    # A metadata rewrite changes the documents of a version that is already published, so its PR
+    # edits the files instead of adding them.
+    $Script:Parameters.PublishedPackageVersion = '2.0'
+    $Script:Parameters.SubmittedPackageVersion = '1.0'
+    $Script:Files[42] = @(New-TestPendingFiles -Version '1.0' | ForEach-Object { [pscustomobject]@{ filename = $_.filename; status = 'modified' } })
+
+    (Get-WinGetPendingPackageReference @Script:Parameters).PullRequest.number | Should -Be 42
+  }
+
+  It 'rejects a PR that edits a version the submission does not write' {
+    $Script:Parameters.PublishedPackageVersion = '2.0'
+    $Script:Parameters.SubmittedPackageVersion = '3.0'
+    $Script:Parameters.AllowMissing = $true
+    $Script:Files[42] = @(New-TestPendingFiles -Version '1.0' | ForEach-Object { [pscustomobject]@{ filename = $_.filename; status = 'modified' } })
+
+    Get-WinGetPendingPackageReference @Script:Parameters | Should -BeNullOrEmpty
+  }
+
   It 'keeps the published-version gate when the submission names no version' {
     $Script:Parameters.PublishedPackageVersion = '4.280.1.1002'
     $Script:Parameters.AllowMissing = $true
