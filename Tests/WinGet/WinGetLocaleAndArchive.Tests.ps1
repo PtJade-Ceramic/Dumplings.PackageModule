@@ -77,6 +77,16 @@ while ($true) {
       $Body = [System.Text.Encoding]::UTF8.GetBytes('<a href="https://www.larksuite.com/en_us/?from_site=feishu">Found</a>.' + "`n`n" + '<html lang="zh"><body>飞书</body></html>')
     }
     '/web/20210824id_/https://www.feishu.cn/' { $Refused = $true }
+    '/web/20240520id_/https://www.feishu.cn/' {
+      $Status = '302 Found'
+      $Headers += "Location: http://127.0.0.1:$Port/web/20240521052825id_/https://www.larksuite.com/en_us/?from_site=feishu"
+    }
+    '/web/20240105084012id_/https://www.feishu.cn/' { $Body = [System.Text.Encoding]::UTF8.GetBytes('<html lang="zh"><body>旧版页面</body></html>') }
+    '/web/20240902070508id_/https://www.feishu.cn/' { $Body = [System.Text.Encoding]::UTF8.GetBytes('<html lang="zh"><body>新版页面</body></html>') }
+    '/cdx/search/cdx*' {
+      $Headers = @('Content-Type: application/json')
+      $Body = [System.Text.Encoding]::UTF8.GetBytes('[["timestamp","length"],["20240521052825","964"],["20240105084012","210000"],["20240902070508","230000"]]')
+    }
   }
 
   if ($Refused) {
@@ -139,6 +149,37 @@ while ($true) {
     $Page.Capture | Should -BeExactly '20230424'
     $Page.Redirect | Should -BeExactly 'https://web.archive.org/web/20230424222052id_/https://www.larksuite.com/en_us/?from_site=feishu'
     $ArchiveRequests | Should -HaveCount 1
+  }
+
+  It 'reads the nearest capture that stored a page when the requested one stored none' {
+    $ArchiveRequests.Clear()
+
+    $Page = Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/' -Date ([datetime]'2024-05-20') -FallbackDays 120
+
+    $Page.Content | Should -BeExactly '<html lang="zh"><body>新版页面</body></html>'
+    $Page.Capture | Should -BeExactly '20240902070508'
+    $ArchiveRequests | Should -HaveCount 5
+    $ArchiveRequests[0] | Should -BeLike '/web/20240520id_*'
+    $ArchiveRequests[1] | Should -BeLike '/cdx/search/cdx*from=20240506&to=20240603*'
+    $ArchiveRequests[4] | Should -BeLike '/web/20240902070508id_*'
+  }
+
+  It 'keeps the capture the date resolves to when it states a page' {
+    $ArchiveRequests.Clear()
+
+    $Page = Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/' -Date ([datetime]'2021-08-25') -FallbackDays 120
+
+    $Page.Capture | Should -BeExactly '20210826050131'
+    @($ArchiveRequests | Where-Object { $_ -like '/cdx/*' }) | Should -BeNullOrEmpty
+  }
+
+  It 'states no page when no capture within the distance stored one' {
+    $ArchiveRequests.Clear()
+
+    $Page = Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/' -Date ([datetime]'2024-05-20') -FallbackDays 30
+
+    $Page.Content | Should -BeNullOrEmpty
+    $Page.Capture | Should -BeExactly '20240520'
   }
 
   It 'retries a failed attempt and raises the failure at the last one' {

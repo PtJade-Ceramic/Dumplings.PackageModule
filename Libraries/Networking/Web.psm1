@@ -377,6 +377,50 @@ function Test-RetryDelayBudget {
 # rather than reaching the service, so the endpoint is a module variable instead of a literal.
 $DumplingsWebArchiveRoot = 'https://web.archive.org'
 
+function Read-ArchiveCapture {
+  <#
+  .SYNOPSIS
+    Read one capture of the archive, keeping the page beside the redirect it records.
+  .DESCRIPTION
+    The redirect is part of the answer rather than a new request, and the body beside it can hold the
+    page the visitor would have been shown, so the handler never follows it. The body is decoded
+    before the response is disposed, and the headers are keyed without regard to casing because the
+    archive states them beside the values they name.
+  .PARAMETER Target
+    Address of the capture in the archive.
+  .OUTPUTS
+    Status code, headers, and the decoded body.
+  #>
+  [OutputType([pscustomobject])]
+  param ([Parameter(Mandatory, Position = 0)][string]$Target)
+
+  $Handler = [System.Net.Http.HttpClientHandler]@{
+    AllowAutoRedirect      = $false
+    AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate -bor [System.Net.DecompressionMethods]::Brotli
+  }
+  $Client = [System.Net.Http.HttpClient]::new($Handler)
+  $Client.Timeout = [timespan]::FromSeconds(90)
+  $Request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Target)
+  $Request.Headers.TryAddWithoutValidation('User-Agent', $DumplingsDefaultUserAgent) | Out-Null
+  $Response = $null
+  try {
+    $Response = $Client.Send($Request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+    $Headers = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($Header in $Response.Headers) { $Headers[$Header.Key] = @($Header.Value) }
+    foreach ($Header in $Response.Content.Headers) { $Headers[$Header.Key] = @($Header.Value) }
+    [pscustomobject][ordered]@{
+      StatusCode = [int]$Response.StatusCode
+      Headers    = $Headers
+      Content    = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    }
+  } finally {
+    if ($Response) { $Response.Dispose() }
+    $Request.Dispose()
+    $Client.Dispose()
+    $Handler.Dispose()
+  }
+}
+
 function Get-WinGetArchivedPage {
   <#
   .SYNOPSIS
@@ -385,12 +429,16 @@ function Get-WinGetArchivedPage {
     A page the publisher rewrote describes a later release, so a task that documents an older release reads the archived copy instead. The archive answers a dated request with the capture nearest that date, and it rate-limits callers that ask too often and answers slowly, so the read is retried with spaced attempts and the capture it actually answered with is reported instead of the date that was asked for.
 
     The archive answers in two redirects that mean different things. The first names the capture a dated request resolved to, and it is followed. The second is the redirect the crawl itself recorded, and it is left unfollowed, because the body beside it holds the page the publisher served before redirecting the visitor: a publisher that sends visitors of one market to another site still serves those visitors its own page, and the crawl records that page beside the redirect it answered with. Following that redirect instead reads the other site.
+
+    Some crawls stored the redirect without the page, so the nearest capture can state nothing at all. FallbackDays lets the read continue with the nearest capture that stored a page, which the archive's index names along with the size of each record, so the fallback asks for the capture that holds a page rather than for a date.
   .PARAMETER Uri
     Address of the page as the publisher served it.
   .PARAMETER Date
     Date the requested copy is nearest to.
   .PARAMETER MaximumAttempts
     Number of attempts before the failure is raised.
+  .PARAMETER FallbackDays
+    Distance in days within which a capture must fall to answer for the date when the nearest capture stored no page. Zero reads only the capture the date resolves to.
   .OUTPUTS
     Content of the archived page, the capture stamp that answered, and the address the capture redirected a visitor to, or nothing when the capture redirected without a page. The anchor the archive states the redirect with is not part of the content.
   #>
@@ -398,53 +446,110 @@ function Get-WinGetArchivedPage {
   param (
     [Parameter(Mandatory, Position = 0)][uri]$Uri,
     [Parameter(Mandatory, Position = 1)][datetime]$Date,
-    [ValidateRange(1, 10)][int]$MaximumAttempts = 4
+    [ValidateRange(1, 10)][int]$MaximumAttempts = 4,
+    [ValidateRange(0, 365)][int]$FallbackDays = 0
   )
 
-  $Target = "$DumplingsWebArchiveRoot/web/$($Date.ToString('yyyyMMdd'))id_/$Uri"
   for ($Attempt = 1; ; $Attempt++) {
     try {
-      $Redirect = $null
-      for ($Hop = 1; ; $Hop++) {
-        # The redirect is part of the answer rather than a new request, and the body beside it can
-        # hold the page the visitor would have been shown, so the handler never follows it. The body
-        # is decoded before the response is disposed, and the headers are keyed without regard to
-        # casing because a server states them beside the values they name.
-        $Handler = [System.Net.Http.HttpClientHandler]@{
-          AllowAutoRedirect      = $false
-          AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate -bor [System.Net.DecompressionMethods]::Brotli
-        }
-        $Client = [System.Net.Http.HttpClient]::new($Handler)
-        $Client.Timeout = [timespan]::FromSeconds(90)
-        $Request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Target)
-        $Request.Headers.TryAddWithoutValidation('User-Agent', $DumplingsDefaultUserAgent) | Out-Null
-        $Response = $null
-        try {
-          $Response = $Client.Send($Request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
-          $Headers = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
-          foreach ($Header in $Response.Headers) { $Headers[$Header.Key] = @($Header.Value) }
-          foreach ($Header in $Response.Content.Headers) { $Headers[$Header.Key] = @($Header.Value) }
-          $Content = $Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        } finally {
-          if ($Response) { $Response.Dispose() }
-          $Request.Dispose()
-          $Client.Dispose()
-          $Handler.Dispose()
-        }
-        $Location = $Headers.ContainsKey('location') ? [string]@($Headers['location'])[0] : $null
-        $Redirect = $Location
-        if (-not $Headers.ContainsKey('x-archive-redirect-reason') -or -not $Location) { break }
-        if ($Hop -gt 5) { throw "The archive resolved $Uri through more than five captures" }
-        $Target = [uri]::new([uri]$Target, $Location).AbsoluteUri
+      $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Date.ToString('yyyyMMdd'))id_/$Uri"
+      if ($FallbackDays -gt 0 -and $Page.Content -notmatch '<html') {
+        $Nearer = Get-WinGetArchivedCaptureNear -Uri $Uri -Date $Date -FallbackDays $FallbackDays
+        if ($Nearer) { $Page = $Nearer }
       }
-      return [pscustomobject][ordered]@{
-        Content  = $Redirect ? ($Content -replace '^\s*<a href="[^"]*">Found</a>\.?\s*', '') : $Content
-        Capture  = [regex]::Match($Target, '/web/(?<Stamp>\d{8,14})').Groups['Stamp'].Value
-        Redirect = $Redirect
-      }
+      return $Page
     } catch {
       if ($Attempt -ge $MaximumAttempts) { throw }
       Start-Sleep -Seconds (5 * $Attempt)
+    }
+  }
+}
+
+function Read-WinGetArchivedCapture {
+  <#
+  .SYNOPSIS
+    Read the capture a target names, following only the archive's own resolution.
+  .PARAMETER Uri
+    Address of the page as the publisher served it.
+  .PARAMETER Target
+    Address of the capture in the archive.
+  .OUTPUTS
+    Content, capture stamp, and the address the capture redirected a visitor to.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Mandatory)][uri]$Uri,
+    [Parameter(Mandatory)][string]$Target
+  )
+
+  $Redirect = $null
+  for ($Hop = 1; ; $Hop++) {
+    $Response = Read-ArchiveCapture -Target $Target
+    $Location = $Response.Headers.ContainsKey('location') ? [string]@($Response.Headers['location'])[0] : $null
+    $Redirect = $Location
+    if (-not $Response.Headers.ContainsKey('x-archive-redirect-reason') -or -not $Location) { break }
+    if ($Hop -gt 5) { throw "The archive resolved $Uri through more than five captures" }
+    $Target = [uri]::new([uri]$Target, $Location).AbsoluteUri
+  }
+  [pscustomobject][ordered]@{
+    Content  = $Redirect ? ($Response.Content -replace '^\s*<a href="[^"]*">Found</a>\.?\s*', '') : $Response.Content
+    Capture  = [regex]::Match($Target, '/web/(?<Stamp>\d{8,14})').Groups['Stamp'].Value
+    Redirect = $Redirect
+  }
+}
+
+function Get-WinGetArchivedCaptureNear {
+  <#
+  .SYNOPSIS
+    Read the capture nearest a date that stored a page.
+  .DESCRIPTION
+    The index states every capture of a page with the size of the record that holds it, and a capture
+    that stored the redirect without the page is far smaller than one that stored the page. The
+    candidates are ordered by their distance from the date, so the answer is still the nearest copy
+    of the page instead of the largest one.
+  .PARAMETER Uri
+    Address of the page as the publisher served it.
+  .PARAMETER Date
+    Date the requested copy is nearest to.
+  .PARAMETER FallbackDays
+    Distance in days within which a capture must fall.
+  .OUTPUTS
+    The same shape as the requested capture, or nothing when no capture in the distance stored a page.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Mandatory)][uri]$Uri,
+    [Parameter(Mandatory)][datetime]$Date,
+    [Parameter(Mandatory)][ValidateRange(1, 365)][int]$FallbackDays
+  )
+
+  # The index truncates its answer at the limit, so the search starts inside the nearest weeks and
+  # only widens when nothing there stored a page: a wide window on a page the crawler visits hourly
+  # holds more captures than one answer carries.
+  $MinimumRecordLength = 20000
+  $Radii = [Collections.Generic.List[int]]::new()
+  foreach ($Radius in 14, 45, $FallbackDays) {
+    if ($Radius -gt 0 -and $Radius -le $FallbackDays -and -not $Radii.Contains($Radius)) { $Radii.Add($Radius) }
+  }
+  foreach ($Radius in $Radii) {
+    $Index = "$DumplingsWebArchiveRoot/cdx/search/cdx?url=$([uri]::EscapeDataString([string]$Uri))&matchType=exact&from=$($Date.AddDays(-$Radius).ToString('yyyyMMdd'))&to=$($Date.AddDays($Radius).ToString('yyyyMMdd'))&output=json&fl=timestamp,length&limit=5000"
+    try { $Rows = @((Read-ArchiveCapture -Target $Index).Content | ConvertFrom-Json) } catch { continue }
+    if ($Rows.Count -le 1) { continue }
+    $Candidates = @(
+      for ($Row = 1; $Row -lt $Rows.Count; $Row++) {
+        $Stamp = [string]$Rows[$Row][0]
+        if ([int]$Rows[$Row][1] -lt $MinimumRecordLength) { continue }
+        $CapturedAt = [datetime]::ParseExact($Stamp.Substring(0, 8), 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+        # The window is applied here as well, because the index answers with the captures it holds
+        # rather than only the ones the request named.
+        $Distance = [math]::Abs(($CapturedAt - $Date.Date).TotalDays)
+        if ($Distance -gt $Radius) { continue }
+        [pscustomobject]@{ Stamp = $Stamp; Distance = $Distance }
+      }
+    ) | Sort-Object Distance
+    foreach ($Candidate in ($Candidates | Select-Object -First 3)) {
+      $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Candidate.Stamp)id_/$Uri"
+      if ($Page.Content -match '<html') { return $Page }
     }
   }
 }
