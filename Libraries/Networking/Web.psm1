@@ -538,7 +538,11 @@ function Get-WinGetArchivedCaptureNear {
     $Candidates = @(
       for ($Row = 1; $Row -lt $Rows.Count; $Row++) {
         $Stamp = [string]$Rows[$Row][0]
-        if ([int]$Rows[$Row][1] -lt $MinimumRecordLength) { continue }
+        # The index states the record size, and it occasionally states a value that is not a
+        # nonnegative size at all, so an unreadable size is skipped instead of ending the search.
+        $RecordLength = 0L
+        if (-not [int64]::TryParse([string]$Rows[$Row][1], [ref]$RecordLength)) { continue }
+        if ($RecordLength -lt $MinimumRecordLength) { continue }
         $CapturedAt = [datetime]::ParseExact($Stamp.Substring(0, 8), 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
         # The window is applied here as well, because the index answers with the captures it holds
         # rather than only the ones the request named.
@@ -548,9 +552,10 @@ function Get-WinGetArchivedCaptureNear {
       }
     ) | Sort-Object Distance
     # A record can be large in the index and still answer with no page, because the crawl stored the
-    # redirect without the body, so several candidates are read before the window is widened.
+    # redirect without the body, so several candidates are read before the window is widened. A read
+    # that fails answers with no page either, so one unreachable capture does not end the search.
     foreach ($Candidate in ($Candidates | Select-Object -First 10)) {
-      $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Candidate.Stamp)id_/$Uri"
+      try { $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Candidate.Stamp)id_/$Uri" } catch { continue }
       if ($Page.Content -match '<html') { return $Page }
     }
   }
