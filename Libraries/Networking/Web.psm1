@@ -547,7 +547,9 @@ function Get-WinGetArchivedCaptureNear {
         [pscustomobject]@{ Stamp = $Stamp; Distance = $Distance }
       }
     ) | Sort-Object Distance
-    foreach ($Candidate in ($Candidates | Select-Object -First 3)) {
+    # A record can be large in the index and still answer with no page, because the crawl stored the
+    # redirect without the body, so several candidates are read before the window is widened.
+    foreach ($Candidate in ($Candidates | Select-Object -First 10)) {
       $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Candidate.Stamp)id_/$Uri"
       if ($Page.Content -match '<html') { return $Page }
     }
