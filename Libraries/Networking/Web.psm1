@@ -523,10 +523,14 @@ function Get-WinGetArchivedCaptureNear {
     [Parameter(Mandatory)][ValidateRange(1, 365)][int]$FallbackDays
   )
 
+  # The index states every capture of a page with the size of the record that holds it, and a capture
+  # that stored the redirect without the page is far smaller than one that stored the page, while a
+  # build that assembles the page from scripts stores a page of a few kilobytes, so the smallest size
+  # a page can have is stated here rather than assumed from the largest.
+  $MinimumRecordLength = 4000
   # The index truncates its answer at the limit, so the search starts inside the nearest weeks and
   # only widens when nothing there stored a page: a wide window on a page the crawler visits hourly
   # holds more captures than one answer carries.
-  $MinimumRecordLength = 20000
   $Radii = [Collections.Generic.List[int]]::new()
   foreach ($Radius in 14, 45, $FallbackDays) {
     if ($Radius -gt 0 -and $Radius -le $FallbackDays -and -not $Radii.Contains($Radius)) { $Radii.Add($Radius) }

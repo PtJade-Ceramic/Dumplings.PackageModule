@@ -79,3 +79,28 @@ Describe 'Get-ScriptMenuLink' -Tag Unit {
     Compare-MenuLink -Links @(Get-ScriptMenuLink -Content $Content) -Expected @()
   }
 }
+
+Describe 'Get-ScriptImportPath' -Tag Unit {
+  It 'reads the chunks a bundle names beside it' {
+    $Content = 'import{j as e}from"./vendor-react-EVMcHb2d.js";import"./page-404-hg_PwdNp.js";export const lazy=()=>import("../chunks/panel.js");'
+
+    @(Get-ScriptImportPath -Content $Content) | Should -BeExactly @('./vendor-react-EVMcHb2d.js', './page-404-hg_PwdNp.js', '../chunks/panel.js')
+  }
+
+  It 'leaves out an address the script fetches from elsewhere' {
+    $Content = 'import a from "react";import b from "https://cdn.example.test/lib.js";import c from "./local.js";'
+
+    @(Get-ScriptImportPath -Content $Content) | Should -BeExactly @('./local.js')
+  }
+
+  It 'keeps a repeated chunk once, in the order the script names it' {
+    @(Get-ScriptImportPath -Content 'import"./a.js";import"./b.js";import"./a.js"') | Should -BeExactly @('./a.js', './b.js')
+  }
+
+  It 'reads nothing from a script that names no chunk (<Case>)' -ForEach @(
+    @{Case = 'empty'; Content = '' }
+    @{Case = 'bare specifier'; Content = 'import a from "a.js";' }
+  ) {
+    @(Get-ScriptImportPath -Content $Content).Count | Should -Be 0
+  }
+}

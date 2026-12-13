@@ -627,6 +627,33 @@ function ConvertFrom-ScriptLabel {
   try { return [regex]::Unescape($Value) } catch { return $Value }
 }
 
+function Get-ScriptImportPath {
+  <#
+  .SYNOPSIS
+    Read the chunks a script states beside it.
+  .DESCRIPTION
+    A build that assembles a page from a bundle splits the page into chunks and names them by content, so the chunk that states a part of the page is named by the script that loads it rather than by the page. Only a relative specifier names a chunk the publisher serves beside the script that states it, so an address the script fetches from elsewhere is left out.
+  .PARAMETER Content
+    The script text.
+  .OUTPUTS
+    The relative specifiers the script states, in the order it states them, each once.
+  #>
+  [OutputType([string])]
+  param (
+    [Parameter(Position = 0, ValueFromPipeline, Mandatory)][AllowEmptyString()][string]$Content
+  )
+
+  process {
+    $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $Paths = [Collections.Generic.List[string]]::new()
+    foreach ($Match in [regex]::Matches($Content, '(?:from|import)\s*\(?\s*"(?<Path>\.{1,2}/[^"]+\.m?js[^"]*)"')) {
+      $Path = $Match.Groups['Path'].Value
+      if ($Seen.Add($Path)) { $Paths.Add($Path) }
+    }
+    return $Paths.ToArray()
+  }
+}
+
 function Get-HtmlPageTagline {
   <#
   .SYNOPSIS
@@ -876,4 +903,4 @@ function Convert-MarkdownToHtml {
   }
 }
 
-Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-HtmlPageTagline, Get-ScriptMenuLink, Get-TextContent, Convert-MarkdownToHtml
+Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-HtmlPageTagline, Get-ScriptImportPath, Get-ScriptMenuLink, Get-TextContent, Convert-MarkdownToHtml
