@@ -524,6 +524,109 @@ function Get-HtmlMenuLink {
   }
 }
 
+function Get-ScriptMenuLink {
+  <#
+  .SYNOPSIS
+    Read the label and address pairs a script states for a navigation menu.
+  .DESCRIPTION
+    A marketing site can assemble its navigation from a script rather than state it in the markup, and the script that holds the menu is content-addressed, so the archive keeps the same file beside the page. The menu is a literal object in that script and every string in it is escaped, so the object is cut from the script by following its braces and the pairs are read from the groups it states, which keeps a caller away from running the script.
+  .PARAMETER Content
+    The script text.
+  .PARAMETER Variable
+    Name of the object that states the menu.
+  .OUTPUTS
+    Objects with Group, Label, and Path, in the order the script states them, with a repeated address kept once.
+  #>
+  [OutputType([pscustomobject])]
+  param (
+    [Parameter(Position = 0, ValueFromPipeline, Mandatory)][AllowEmptyString()][string]$Content,
+    [ValidateNotNullOrEmpty()][string]$Variable = 'footerData'
+  )
+
+  process {
+    $Marker = [regex]::Match($Content, [regex]::Escape($Variable) + '\s*=\s*\{')
+    if (-not $Marker.Success) { return }
+    $Object = Get-ScriptBalancedText -Text $Content -Start $Content.IndexOf('{', $Marker.Index) -Open '{' -Close '}'
+    if (-not $Object) { return }
+    $Menus = [regex]::Match($Object, 'menus\s*:\s*\[')
+    if (-not $Menus.Success) { return }
+    $Groups = Get-ScriptBalancedText -Text $Object -Start $Object.IndexOf('[', $Menus.Index) -Open '[' -Close ']'
+    if (-not $Groups) { return }
+
+    # A group states its label and then its children, and an entry states its label before the
+    # address it leads to. Both are literals, so the pairs are read by their keys rather than by the
+    # shape of the object that wraps them.
+    $Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($GroupMatch in [regex]::Matches($Groups, '\{label:"(?<Group>(?:\\u[0-9A-Fa-f]{4}|\\.|[^"\\])*)",children:\[')) {
+      $Group = ConvertFrom-ScriptLabel -Value $GroupMatch.Groups['Group'].Value
+      $Children = Get-ScriptBalancedText -Text $Groups -Start ($GroupMatch.Index + $GroupMatch.Length - 1) -Open '[' -Close ']'
+      if (-not $Children) { continue }
+      foreach ($Item in [regex]::Matches($Children, '\{label:"(?<Label>(?:\\u[0-9A-Fa-f]{4}|\\.|[^"\\])*)"[^}]*?path:"(?<Path>[^"]*)"')) {
+        $Path = $Item.Groups['Path'].Value
+        if (-not $Seen.Add($Path)) { continue }
+        [pscustomobject][ordered]@{
+          Group = $Group
+          Label = ConvertFrom-ScriptLabel -Value $Item.Groups['Label'].Value
+          Path  = $Path
+        }
+      }
+    }
+  }
+}
+
+function Get-ScriptBalancedText {
+  <#
+  .SYNOPSIS
+    Cut the text a bracket or brace pair encloses from a script.
+  .DESCRIPTION
+    A string in a script can state a bracket of its own, so the walk tracks quoting and escaping:
+    the pair closes at the character that lowers the depth it opened, outside every string.
+  .PARAMETER Text
+    The script text.
+  .PARAMETER Start
+    Offset of the opening character.
+  .PARAMETER Open
+    Opening character.
+  .PARAMETER Close
+    Closing character.
+  .OUTPUTS
+    The enclosed text without its delimiters, or nothing when the pair does not close.
+  #>
+  [OutputType([string])]
+  param (
+    [Parameter(Mandatory)][AllowEmptyString()][string]$Text,
+    [Parameter(Mandatory)][int]$Start,
+    [Parameter(Mandatory)][char]$Open,
+    [Parameter(Mandatory)][char]$Close
+  )
+
+  $Depth = 0; $InString = $false; $Escaped = $false
+  for ($Index = $Start; $Index -lt $Text.Length; $Index++) {
+    $Character = $Text[$Index]
+    if ($Escaped) { $Escaped = $false; continue }
+    if ($Character -eq '\') { $Escaped = $true; continue }
+    if ($Character -eq '"') { $InString = -not $InString; continue }
+    if ($InString) { continue }
+    if ($Character -eq $Open) { $Depth++ }
+    elseif ($Character -eq $Close) { $Depth--; if ($Depth -eq 0) { return $Text.Substring($Start + 1, $Index - $Start - 1) } }
+  }
+}
+
+function ConvertFrom-ScriptLabel {
+  <#
+  .SYNOPSIS
+    Read the text a script literal writes with escapes.
+  .PARAMETER Value
+    The escaped literal without its quotes.
+  .OUTPUTS
+    The text the literal states, or the literal itself when it cannot be read.
+  #>
+  [OutputType([string])]
+  param ([Parameter(Mandatory)][AllowEmptyString()][string]$Value)
+
+  try { return [regex]::Unescape($Value) } catch { return $Value }
+}
+
 function Get-HtmlPageTagline {
   <#
   .SYNOPSIS
@@ -773,4 +876,4 @@ function Convert-MarkdownToHtml {
   }
 }
 
-Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-HtmlPageTagline, Get-TextContent, Convert-MarkdownToHtml
+Export-ModuleMember -Function ConvertTo-HtmlDecodedText, Get-HtmlMenuLink, Get-HtmlPageTagline, Get-ScriptMenuLink, Get-TextContent, Convert-MarkdownToHtml
