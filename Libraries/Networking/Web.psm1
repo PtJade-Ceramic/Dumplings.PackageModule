@@ -399,7 +399,9 @@ function Read-ArchiveCapture {
     AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate -bor [System.Net.DecompressionMethods]::Brotli
   }
   $Client = [System.Net.Http.HttpClient]::new($Handler)
-  $Client.Timeout = [timespan]::FromSeconds(90)
+  # A capture can hold a page and, beside it, the bundle that builds the page, so the answer states
+  # megabytes the archive sends slowly: the timeout covers the whole body rather than the response.
+  $Client.Timeout = [timespan]::FromSeconds(240)
   $Request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Target)
   $Request.Headers.TryAddWithoutValidation('User-Agent', $DumplingsDefaultUserAgent) | Out-Null
   $Response = $null
