@@ -83,11 +83,19 @@ while ($true) {
     }
     '/web/20240105084012id_/https://www.feishu.cn/' { $Body = [System.Text.Encoding]::UTF8.GetBytes('<html lang="zh"><body>旧版页面</body></html>') }
     '/web/20240902070508id_/https://www.feishu.cn/' { $Body = [System.Text.Encoding]::UTF8.GetBytes('<html lang="zh"><body>新版页面</body></html>') }
+    # A bundle states no document, and the crawl can store only part of it, so the file is read from
+    # another capture of the same content-addressed address when one holds more of it.
+    '/web/20260727id_/https://www.feishu.cn/static/js/vendor-components-B2CY36Kf.js' { $Body = [System.Text.Encoding]::UTF8.GetBytes('footerData={menus:[{label:"A",children:') }
+    '/web/20260818063939id_/https://www.feishu.cn/static/js/vendor-components-B2CY36Kf.js' { $Body = [System.Text.Encoding]::UTF8.GetBytes('<html></html>' + ('x' * 40000)) }
     '/cdx/search/cdx*' {
       $Headers = @('Content-Type: application/json')
-      # The index occasionally states a record size that is not a nonnegative number at all, and the
-      # search has to step over it instead of ending.
-      $Body = [System.Text.Encoding]::UTF8.GetBytes('[["timestamp","length"],["20240521052825","964"],["20240105084012","-4042655429"],["20240105084012","210000"],["20240902070508","230000"]]')
+      if ($Path -like '*vendor-components*') {
+        $Body = [System.Text.Encoding]::UTF8.GetBytes('[["timestamp","length"],["20260727","4816"],["20260818063939","1400000"]]')
+      } else {
+        # The index occasionally states a record size that is not a nonnegative number at all, and the
+        # search has to step over it instead of ending.
+        $Body = [System.Text.Encoding]::UTF8.GetBytes('[["timestamp","length"],["20240521052825","964"],["20240105084012","-4042655429"],["20240105084012","210000"],["20240902070508","230000"]]')
+      }
     }
   }
 
@@ -181,6 +189,15 @@ while ($true) {
 
     $Page.Content | Should -BeNullOrEmpty
     $Page.Capture | Should -BeExactly '20240520'
+  }
+
+  It 'reads another capture of a file the requested capture stored only in part' {
+    $ArchiveRequests.Clear()
+
+    $Page = Get-WinGetArchivedPage -Uri 'https://www.feishu.cn/static/js/vendor-components-B2CY36Kf.js' -Date ([datetime]'2026-07-27') -FallbackDays 120 -MinimumContentLength 20000
+
+    $Page.Capture | Should -BeExactly '20260818063939'
+    $Page.Content.Length | Should -BeGreaterThan 20000
   }
 
   It 'retries a failed attempt and raises the failure at the last one' {

@@ -432,7 +432,7 @@ function Get-WinGetArchivedPage {
 
     The archive answers in two redirects that mean different things. The first names the capture a dated request resolved to, and it is followed. The second is the redirect the crawl itself recorded, and it is left unfollowed, because the body beside it holds the page the publisher served before redirecting the visitor: a publisher that sends visitors of one market to another site still serves those visitors its own page, and the crawl records that page beside the redirect it answered with. Following that redirect instead reads the other site.
 
-    Some crawls stored the redirect without the page, so the nearest capture can state nothing at all. FallbackDays lets the read continue with the nearest capture that stored a page, which the archive's index names along with the size of each record, so the fallback asks for the capture that holds a page rather than for a date.
+    Some crawls stored the redirect without the page, so the nearest capture can state nothing at all. FallbackDays lets the read continue with the nearest capture that stored a page, which the archive's index names along with the size of each record, so the fallback asks for the capture that holds a page rather than for a date. A bundle beside the page states no document at all, so MinimumContentLength states how much of it a capture must hold to have stored it: a capture that stored part of a content-addressed file is answered by another capture of that file, which states the same bytes because the name is the content.
   .PARAMETER Uri
     Address of the page as the publisher served it.
   .PARAMETER Date
@@ -441,6 +441,8 @@ function Get-WinGetArchivedPage {
     Number of attempts before the failure is raised.
   .PARAMETER FallbackDays
     Distance in days within which a capture must fall to answer for the date when the nearest capture stored no page. Zero reads only the capture the date resolves to.
+  .PARAMETER MinimumContentLength
+    Bytes a capture must hold to have stored the file, for a file that states no document. Zero reads the capture that stored a page.
   .OUTPUTS
     Content of the archived page, the capture stamp that answered, and the address the capture redirected a visitor to, or nothing when the capture redirected without a page. The anchor the archive states the redirect with is not part of the content.
   #>
@@ -449,14 +451,16 @@ function Get-WinGetArchivedPage {
     [Parameter(Mandatory, Position = 0)][uri]$Uri,
     [Parameter(Mandatory, Position = 1)][datetime]$Date,
     [ValidateRange(1, 10)][int]$MaximumAttempts = 4,
-    [ValidateRange(0, 365)][int]$FallbackDays = 0
+    [ValidateRange(0, 365)][int]$FallbackDays = 0,
+    [ValidateRange(0, 104857600)][int]$MinimumContentLength = 0
   )
 
   for ($Attempt = 1; ; $Attempt++) {
     try {
       $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Date.ToString('yyyyMMdd'))id_/$Uri"
-      if ($FallbackDays -gt 0 -and $Page.Content -notmatch '<html') {
-        $Nearer = Get-WinGetArchivedCaptureNear -Uri $Uri -Date $Date -FallbackDays $FallbackDays
+      $StoredNothing = $MinimumContentLength -gt 0 ? $Page.Content.Length -lt $MinimumContentLength : $Page.Content -notmatch '<html'
+      if ($FallbackDays -gt 0 -and $StoredNothing) {
+        $Nearer = Get-WinGetArchivedCaptureNear -Uri $Uri -Date $Date -FallbackDays $FallbackDays -MinimumContentLength $MinimumContentLength
         if ($Nearer) { $Page = $Nearer }
       }
       return $Page
@@ -515,6 +519,8 @@ function Get-WinGetArchivedCaptureNear {
     Date the requested copy is nearest to.
   .PARAMETER FallbackDays
     Distance in days within which a capture must fall.
+  .PARAMETER MinimumContentLength
+    Bytes a capture must hold to answer, for a file that states no document. Zero answers with a capture that stored a page.
   .OUTPUTS
     The same shape as the requested capture, or nothing when no capture in the distance stored a page.
   #>
@@ -522,14 +528,16 @@ function Get-WinGetArchivedCaptureNear {
   param (
     [Parameter(Mandatory)][uri]$Uri,
     [Parameter(Mandatory)][datetime]$Date,
-    [Parameter(Mandatory)][ValidateRange(1, 365)][int]$FallbackDays
+    [Parameter(Mandatory)][ValidateRange(1, 365)][int]$FallbackDays,
+    [ValidateRange(0, 104857600)][int]$MinimumContentLength = 0
   )
 
   # The index states every capture of a page with the size of the record that holds it, and a capture
   # that stored the redirect without the page is far smaller than one that stored the page, while a
   # build that assembles the page from scripts stores a page of a few kilobytes, so the smallest size
-  # a page can have is stated here rather than assumed from the largest.
-  $MinimumRecordLength = 4000
+  # a page can have is stated here rather than assumed from the largest. A caller that reads a file
+  # stating no document states the size a capture of it must hold instead.
+  $MinimumRecordLength = [math]::Max(4000, $MinimumContentLength)
   # The index truncates its answer at the limit, so the search starts inside the nearest weeks and
   # only widens when nothing there stored a page: a wide window on a page the crawler visits hourly
   # holds more captures than one answer carries.
@@ -562,7 +570,8 @@ function Get-WinGetArchivedCaptureNear {
     # that fails answers with no page either, so one unreachable capture does not end the search.
     foreach ($Candidate in ($Candidates | Select-Object -First 10)) {
       try { $Page = Read-WinGetArchivedCapture -Uri $Uri -Target "$DumplingsWebArchiveRoot/web/$($Candidate.Stamp)id_/$Uri" } catch { continue }
-      if ($Page.Content -match '<html') { return $Page }
+      $Stored = $MinimumContentLength -gt 0 ? $Page.Content.Length -ge $MinimumContentLength : $Page.Content -match '<html'
+      if ($Stored) { return $Page }
     }
   }
 }
